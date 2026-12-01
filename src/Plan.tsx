@@ -4,7 +4,9 @@ import { type Project, type Variant, type Furniture, type ElectricalPoint, type 
 import { doorSwingConflicts, doorSwingInfo } from './roomMeasures';
 import { lifeZonePolygons, type CameraPose } from './viewpoints';
 import { runLayoutAudit } from './layoutAudit';
-type DragKind = 'furniture' | 'electrical' | 'engineering';
+import type { TransientDrag, DragKind } from './dragPreview';
+import { focusRoom, initialView, MAX_PLAN_ZOOM, panBy, zoomAt, type Bounds } from './planViewport';
+import { usePlanNavigation } from './usePlanNavigation';
 interface PlanProps {
   project: Project; variant: Variant; selectedRoom: string; selectedFurniture: string | null;
   onSelect: (id: string) => void; onFurniture: (id: string) => void; mini?: boolean;
@@ -12,6 +14,8 @@ interface PlanProps {
   electricalVisible?: boolean; selectedElectrical?: string | null; onElectrical?: (id: string) => void;
   engineeringVisible?: boolean; selectedEngineering?: string | null; onEngineering?: (id: string) => void;
   lifeZonesVisible?: boolean;
+  dragPreview?: TransientDrag | null;
+  committedVariant?: Variant;
   auditOverlayVisible?: boolean;
   deliveryHighlightId?: string | null;
   cameraPose?: CameraPose | null;
@@ -22,7 +26,7 @@ interface PlanProps {
   onDragEnd?: (id: string, x: number, z: number, electrical?: boolean, snap?: boolean, kind?: DragKind) => void;
   onDragCancel?: () => void;
 }
-export default function Plan({ project, variant, selectedRoom, selectedFurniture, onSelect, onFurniture, mini = false, onDragStart, onDrag, onDragEnd, onDragCancel, electricalVisible = false, selectedElectrical, onElectrical, engineeringVisible = false, selectedEngineering, onEngineering, lifeZonesVisible = false, auditOverlayVisible = false, deliveryHighlightId = null, cameraPose = null, onCameraJump, onEnterRoom, measureMode = false }: PlanProps) {
+export default function Plan({ project, variant, committedVariant = variant, dragPreview = null, selectedRoom, selectedFurniture, onSelect, onFurniture, mini = false, onDragStart, onDrag, onDragEnd, onDragCancel, electricalVisible = false, selectedElectrical, onElectrical, engineeringVisible = false, selectedEngineering, onEngineering, lifeZonesVisible = false, auditOverlayVisible = false, deliveryHighlightId = null, cameraPose = null, onCameraJump, onEnterRoom, measureMode = false }: PlanProps) {
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ id: string; kind: DragKind; pointerId: number; start: Point; origin: Point; client: Point; moved: boolean } | null>(null);
   const suppressClick = useRef(false);
@@ -51,6 +55,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     const current = drag.current;
     drag.current = null;
     if (current) {
+      suppressClick.current = current.moved;
       callbacks.current.onDragCancel?.();
       if (svg.current?.hasPointerCapture(current.pointerId))
         svg.current.releasePointerCapture(current.pointerId)
@@ -68,7 +73,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     }
   }, []);
   const start = (e: ReactPointerEvent<SVGGElement>, f: Furniture | ElectricalPoint | EngineeringItem, kind: DragKind = 'furniture') => {
-    if (mini || measureMode || !onDrag || !onDragEnd || e.button !== 0 || !e.isPrimary || drag.current)
+    if (mini || measureMode || navigation.pointers.current.size || !onDrag || !onDragEnd || e.button !== 0 || !e.isPrimary || drag.current)
       return;
     const start = point(e.clientX, e.clientY);
     if (!start)
@@ -99,10 +104,28 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     maxZ: Math.max(...project.rooms.flatMap(r => r.polygon.map(p => p[1]))),
     facadeZ: Math.max(...project.rooms.filter(r => r.id !== 'balcony').flatMap(r => r.polygon.map(p => p[1]))),
   }), [project.rooms]);
-  const overlapping = useMemo(
-    () => new Set(furnitureOverlaps(project, variant.furniture).flatMap(o => [o.a.id, o.b.id])),
-    [project, variant.furniture],
-  );
+  const home = useMemo(() => ({x:-1,z:-1,w:maxX+2,h:maxZ+2.1}), [maxX,maxZ]);
+  const navigation = usePlanNavigation(svg,home,mini,measureMode,drag,suppressClick);
+  const {box,view,size,update} = navigation;
+  const unit = box.w / size.w; // Model units per screen pixel.
+  const zoomBy = (factor:number) => update(zoomAt(home,size,view,factor,[size.w/2,size.h/2]));
+  const showRoom = () => {
+    const room = project.rooms.find(r => r.id === selectedRoom);
+    if (room) update(focusRoom(home,size,room.polygon));
+  };
+  const committedOverlaps = useMemo(() => furnitureOverlaps(project, committedVariant.furniture), [project, committedVariant.furniture]);
+  const movingItem = dragPreview?.kind === 'furniture' ? dragPreview.item : null;
+  const overlapping = useMemo(() => {
+    const pairs = movingItem ? committedOverlaps.filter(({ a, b }) => a.id !== movingItem.id && b.id !== movingItem.id) : committedOverlaps;
+    const ids = new Set(pairs.flatMap(({a,b}) => [a.id,b.id]));
+    if (movingItem) for (const other of committedVariant.furniture) {
+      if (other.id !== movingItem.id && other.roomId === movingItem.roomId && furnitureOverlaps(project, [movingItem, other]).length) {
+        ids.add(movingItem.id);
+        ids.add(other.id);
+      }
+    }
+    return ids;
+  }, [committedOverlaps, committedVariant.furniture, movingItem, project]);
   const conflictingDoorKeys = useMemo(() => {
     if (mini) return new Set<string>();
     const swingConflicts = doorSwingConflicts(project, variant.furniture);
@@ -120,15 +143,26 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     [mini, lifeZonesVisible, project, variant],
   );
   const auditOverlay = useMemo(
-    () => (!mini && (auditOverlayVisible || Boolean(deliveryHighlightId)) ? runLayoutAudit(project, variant) : null),
-    [mini, auditOverlayVisible, deliveryHighlightId, project, variant],
+    () => (!mini && (auditOverlayVisible || Boolean(deliveryHighlightId)) ? runLayoutAudit(project, committedVariant) : null),
+    [mini, auditOverlayVisible, deliveryHighlightId, project, committedVariant],
   );
   const highlightedDelivery = auditOverlay?.delivery.find(d => d.furnitureId === (deliveryHighlightId ?? selectedFurniture));
   const sortedFurniture = useMemo(() => [...variant.furniture].sort((a, b) => {
     const rank = (k: Furniture['kind']) => k === 'rug' || k === 'platform' ? 0 : k === 'person' ? 3 : k === 'upper_cabinet' || k === 'hood' ? 2 : 1;
     return rank(a.kind) - rank(b.kind);
   }), [variant.furniture]);
-  return <svg ref={svg} onPointerDown={e => {
+  const drawing = <svg ref={svg} tabIndex={mini ? undefined : 0}
+    onKeyDown={e => {
+      if (mini || drag.current || e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return;
+      const dx = e.key === 'ArrowLeft' ? 42 : e.key === 'ArrowRight' ? -42 : 0;
+      const dy = e.key === 'ArrowUp' ? 42 : e.key === 'ArrowDown' ? -42 : 0;
+      if (dx || dy) update(panBy(home,size,view,dx,dy));
+      else if (e.key === '+' || e.key === '=') zoomBy(1.35);
+      else if (e.key === '-') zoomBy(1/1.35);
+      else if (e.key === 'Home') update(initialView(home));
+      else return;
+      e.stopPropagation(); e.preventDefault();
+    }} onPointerDown={e => {
     if (mini && onCameraJump && e.button === 0) {
       const pt = point(e.clientX, e.clientY);
       const room = pt ? roomAt(project, pt) : undefined;
@@ -181,7 +215,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
       suppressClick.current = false;
       e.stopPropagation()
     }
-  }} className={`${mini ? 'plan mini-plan' : 'plan full-plan'}${measureMode ? ' measure-mode' : ''}`} viewBox={`-1 -1 ${maxX + 2} ${maxZ + 2.1}`} role="img" aria-label="План квартиры. Размеры приблизительные">
+  }} className={`${mini ? 'plan mini-plan' : 'plan full-plan'}${measureMode ? ' measure-mode' : ''}`} viewBox={`${box.x} ${box.z} ${box.w} ${box.h}`} role={mini ? "img" : "group"} aria-label="План квартиры. Размеры приблизительные">
     <defs>
       {project.materials.map(m => <pattern key={m.id} id={`${mini ? 'mini' : 'full'}-${m.id}`} width={m.width / project.scale} height={m.height / project.scale} patternUnits="userSpaceOnUse" patternTransform={`rotate(${m.rotation})`}>
         <rect width={m.width / project.scale} height={m.height / project.scale} fill={m.color} />
@@ -229,7 +263,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
         return <polygon key={z.id} points={z.polygon.map(p => p.join(',')).join(' ')} fill={fill} fillOpacity=".14" stroke={fill} strokeWidth=".024" strokeDasharray=".08 .05"><title>{z.label}</title></polygon>;
       })}
     </g>}
-    {sortedFurniture.map(f => <g key={f.id} onPointerDown={e => start(e, f)} className={!mini && onDrag ? 'draggable-furniture' : undefined} transform={`translate(${f.x} ${f.z}) rotate(${f.rotation}) scale(${1 / project.scale})`} onClick={e => {
+    {sortedFurniture.map(f => <g key={f.id} data-plan-editable onPointerDown={e => start(e, f)} className={!mini && onDrag ? 'draggable-furniture' : undefined} transform={`translate(${f.x} ${f.z}) rotate(${f.rotation}) scale(${1 / project.scale})`} onClick={e => {
       e.stopPropagation();
       onSelect(f.roomId);
       onFurniture(f.id)
@@ -294,15 +328,17 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
       const [x, z] = center(r);
       const [rw, rd] = roomSize(r);
       const isSelected = r.id === selectedRoom;
-      return <g key={`label-${r.id}`} pointerEvents="none" transform={`translate(${x},${z})`} className="plan-label">
-        <text textAnchor="middle" y={isSelected ? '-.18' : '-.1'}>
-          {r.name}
-        </text>
-        <text textAnchor="middle" y={isSelected ? '.12' : '.22'} className="area-label">
-          {`≈ ${(area(r.polygon) * project.scale ** 2).toFixed(2).replace('.', ',')} м²`}
-        </text>
-        {isSelected && <text textAnchor="middle" y=".38" className="room-dims-label">
-          {`${(rw * project.scale).toFixed(2).replace('.', ',')} × ${(rd * project.scale).toFixed(2).replace('.', ',')} м`}
+      const roomWidth = rw / unit, roomHeight = rd / unit;
+      // Use screen-sized type and reveal detail only when the room has space for it.
+      const showArea = roomWidth >= 64 && roomHeight >= 38;
+      const showDimensions = isSelected && roomWidth >= 105 && roomHeight >= 56;
+      return <g key={`label-${r.id}`} pointerEvents="none" transform={`translate(${x},${z}) scale(${unit})`} className="plan-label">
+        <text textAnchor="middle" y={showDimensions ? -10 : showArea ? -3 : 3}>{r.name}</text>
+        {showArea && <text textAnchor="middle" y={showDimensions ? 4 : 11} className="area-label">
+          {`≈ ${(area(r.polygon)*project.scale**2).toFixed(2).replace('.',',')} м²`}
+        </text>}
+        {showDimensions && <text textAnchor="middle" y="18" className="room-dims-label">
+          {`${(rw*project.scale).toFixed(2).replace('.',',')} × ${(rd*project.scale).toFixed(2).replace('.',',')} м`}
         </text>}
       </g>
     })}
@@ -311,7 +347,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
         const from = variant.electrical.points.find(pt => pt.id === c.from)!, to = variant.electrical.points.find(pt => pt.id === c.to)!;
         return <line key={c.id} x1={from.x} y1={from.z} x2={to.x} y2={to.z} className="electrical-connection" pointerEvents="none"><title>Условная связь</title></line>;
       })}
-      {variant.electrical.points.map(pt => <g key={pt.id} className={`electrical-point ${pt.id === selectedElectrical ? 'selected' : ''}`} transform={`translate(${pt.x} ${pt.z})`} role="button" tabIndex={0} aria-label={`Выбрать точку: ${pt.label || electricalNames[pt.type]}`} onPointerDown={e => start(e, pt, 'electrical')} onClick={e => {
+      {variant.electrical.points.map(pt => <g key={pt.id} data-plan-editable className={`electrical-point ${pt.id === selectedElectrical ? 'selected' : ''}`} transform={`translate(${pt.x} ${pt.z}) scale(${48*unit})`} role="button" tabIndex={0} aria-label={`Выбрать точку: ${pt.label || electricalNames[pt.type]}`} onPointerDown={e => start(e, pt, 'electrical')} onClick={e => {
         e.stopPropagation(); onSelect(pt.roomId); onElectrical?.(pt.id);
       }} onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(pt.roomId); onElectrical?.(pt.id) }
@@ -325,7 +361,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     </g>}
     {!mini && engineeringVisible && <g className="engineering-layer">
       {project.rooms.filter(r => heatedRoomIds.has(r.id)).map(r => <polygon key={`hf-${r.id}`} points={r.polygon.map(p => p.join(',')).join(' ')} fill="#e67e22" opacity=".11" pointerEvents="none" />)}
-      {(variant.engineering?.items ?? []).map(it => <g key={it.id} className={`engineering-point ${it.id === selectedEngineering ? 'selected' : ''}`} transform={`translate(${it.x} ${it.z})`} role="button" tabIndex={0} aria-label={`Выбрать отметку: ${it.label || engineeringNames[it.type]}`} onPointerDown={e => start(e, it, 'engineering')} onClick={e => {
+      {(variant.engineering?.items ?? []).map(it => <g key={it.id} data-plan-editable className={`engineering-point ${it.id === selectedEngineering ? 'selected' : ''}`} transform={`translate(${it.x} ${it.z}) scale(${48*unit})`} role="button" tabIndex={0} aria-label={`Выбрать отметку: ${it.label || engineeringNames[it.type]}`} onPointerDown={e => start(e, it, 'engineering')} onClick={e => {
         e.stopPropagation(); onSelect(it.roomId); onEngineering?.(it.id);
       }} onKeyDown={e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(it.roomId); onEngineering?.(it.id); }
@@ -351,7 +387,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
         </g>}
       </g>;
     })()}
-    {!mini && auditOverlay && <g className="audit-overlay" pointerEvents="none">
+    {!mini && !dragPreview && auditOverlay && <g className="audit-overlay" pointerEvents="none">
       {auditOverlay.dirtyZone && <>
         <polygon points={auditOverlay.dirtyZone.viewCone.map(p => p.join(',')).join(' ')} fill="#6b5e9c" fillOpacity=".08" stroke="#6b5e9c" strokeWidth=".018" strokeDasharray=".08 .06" />
         <polygon points={auditOverlay.dirtyZone.polygon.map(p => p.join(',')).join(' ')} fill="#9b6633" fillOpacity=".20" stroke="#8a5625" strokeWidth=".03" strokeDasharray=".09 .05" />
@@ -377,7 +413,7 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
     {cameraPose && (() => {
       // Forward vector in plan coordinates from Three.js YXZ yaw: (-sin(yaw), -cos(yaw))
       const fx = -Math.sin(cameraPose.yaw), fz = -Math.cos(cameraPose.yaw);
-      const halfFov = (cameraPose.mode === 'walk' ? 37 : 26) * Math.PI / 180;
+      const halfFov = cameraPose.hFov / 2;
       const dist = cameraPose.mode === 'walk' ? (mini ? 2.1 : 1.7) : (mini ? 2.8 : 2.2);
       const rot = (dx: number, dz: number, a: number): Point => [dx * Math.cos(a) - dz * Math.sin(a), dx * Math.sin(a) + dz * Math.cos(a)];
       const [lx, lz] = rot(fx, fz, -halfFov);
@@ -403,5 +439,30 @@ export default function Plan({ project, variant, selectedRoom, selectedFurniture
         м · демо-планировка
       </text>
     </>}
-  </svg>
+    {!mini && dragPreview && <DragGuide drag={dragPreview} box={box} unit={unit} />}
+  </svg>;
+  if (mini) return drawing;
+  return <div className="plan-instrument">
+    {drawing}
+    <div className="plan-nav" role="group" aria-label="Масштаб плана">
+      <button type="button" aria-label="Уменьшить план" title="Уменьшить план (−)" disabled={view.zoom <= 1} onClick={() => zoomBy(1/1.35)}>−</button>
+      <button type="button" aria-label="Увеличить план" title="Увеличить план (+)" disabled={view.zoom >= MAX_PLAN_ZOOM} onClick={() => zoomBy(1.35)}>+</button>
+      <button type="button" title="Показать всю квартиру (Home)" onClick={() => update(initialView(home))}>Вся</button>
+      <button type="button" title="Вписать выбранную комнату" onClick={showRoom}>Комната</button>
+    </div>
+  </div>;
+}
+
+function DragGuide({drag, box, unit}: {drag: TransientDrag; box: Bounds; unit: number}) {
+  const label = drag.doorBlocked ? 'Проём перекрыт' : `До ${drag.clearance.name} · ${drag.clearance.cm} см`;
+  const width = label.length * 7 + 16;
+  const x = Math.max(box.x, Math.min(drag.item.x + 12 * unit, box.x + box.w - width * unit));
+  const y = Math.max(box.z, Math.min(box.z + box.h - 22 * unit, drag.item.z - 34 * unit));
+  return <g pointerEvents="none" className={`drag-guide${drag.doorBlocked ? ' is-blocked' : ''}`}>
+    {drag.guide && <line x1={drag.guide[0][0]} y1={drag.guide[0][1]} x2={drag.guide[1][0]} y2={drag.guide[1][1]} vectorEffect="non-scaling-stroke" />}
+    {unit > 0 && <g transform={`translate(${x} ${y}) scale(${unit})`}>
+      <rect width={width} height="22" rx="4" />
+      <text x="8" y="15">{label}</text>
+    </g>}
+  </g>;
 }

@@ -317,3 +317,19 @@ test('composer follows renderer density and unchanged size never reallocates tar
   assert.deepEqual(post.aoSize, { width: 800, height: 600 });
   post.dispose();
 });
+
+test('only active interaction unlocks 60 Hz and ending a gesture never starts an idle loop', () => {
+  const scheduler = frames(), times: number[] = [];
+  let active = true;
+  const loop = demandRenderer(dt => { times.push(dt); return false; }, scheduler, true, () => active);
+  for (const t of [0, 1000 / 60, 2000 / 60]) { loop.invalidate(); scheduler.run(t); }
+  assert.equal(times.length, 3);
+  assert.equal(times[0], 1 / 60);
+  active = false;
+  loop.invalidate(); scheduler.run(50);
+  assert.equal(times.length, 3);
+  scheduler.run(4000 / 60);
+  assert.equal(times.length, 4);
+  assert.equal(scheduler.count, 0);
+  loop.dispose();
+});

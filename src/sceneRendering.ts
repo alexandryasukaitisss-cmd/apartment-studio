@@ -8,8 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 export function demandRenderer(draw: (dt: number) => boolean, scheduler: {
   request: (callback: FrameRequestCallback) => number;
   cancel: (id: number) => void;
-}, visible = true) {
-  const interval = 1000 / 30;
+}, visible = true, interactionActive: () => boolean = () => false) {
   let frame: number | null = null, lastDraw: number | null = null;
   let lastMotion: number | null = null, clock: number | null = null, disposed = false;
   const invalidate = () => {
@@ -20,11 +19,12 @@ export function demandRenderer(draw: (dt: number) => boolean, scheduler: {
     if (disposed || !visible) return;
     // A regressing clock cannot bypass the rate limit or produce negative movement.
     const time = clock = Math.max(clock ?? timestamp, timestamp);
+    const interval = 1000 / (interactionActive() ? 60 : 30);
     if (lastDraw !== null && time - lastDraw < interval - 1e-6) {
       invalidate();
       return;
     }
-    const dt = lastMotion === null ? 1 / 30 : Math.min(.04, (time - lastMotion) / 1000);
+    const dt = lastMotion === null ? interval / 1000 : Math.min(.04, (time - lastMotion) / 1000);
     lastDraw = lastMotion = time;
     if (draw(dt)) invalidate();
     if (frame === null) lastMotion = null;

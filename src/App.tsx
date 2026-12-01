@@ -8,14 +8,16 @@ import {
 import {
   type Project, type RenovationStage, type Surface,
   HUMAN_EYE_HEIGHT_M, createProject, duplicateVariant, parseProject, area, id as makeId,
-  moveFurniture, replaceFurniture, duplicateFurniture, boundFurniture, faceFurnitureInRoom,
-  addFurnitureAt, moveElectricalPoint, duplicateElectricalPoint, removeElectricalPoint,
-  moveEngineeringItem, removeEngineeringItem, makeFurniture, roomInteriorTarget,
+  replaceFurniture, duplicateFurniture, boundFurniture, faceFurnitureInRoom,
+  addFurnitureAt, duplicateElectricalPoint, removeElectricalPoint,
+  removeEngineeringItem, makeFurniture, roomInteriorTarget,
 } from './model';
 import { loadProject, saveProject } from './storage';
 import Plan from './Plan';
+import { resolveDrag, projectDrag, commitDrag, dragFrameQueue, type TransientDrag, type DragPose, type DragInput, type DragKind } from './dragPreview';
 import Scene, { type CameraCommand, type SceneContextTarget } from './Scene';
 import SceneContextMenu from './SceneContextMenu';
+import { isolateModalKey } from './modalKeys';
 import { validContextTarget } from './contextMenu';
 import Inspector, { type InspectorTab } from './Inspector';
 import Onboarding from './Onboarding';
@@ -24,7 +26,10 @@ import WallElevation from './WallElevation';
 import VariantCompare from './VariantCompare';
 import { kindNames, type Preset } from './furnitureCatalog';
 import { commitProjectEdit, undoProject, redoProject } from './projectEdits';
+import { nearestWalkPoint } from './walkCamera';
 import { roomPresetViewpoints, type CameraPose } from './viewpoints';
+import { type CutawayStyle } from './wallCutaway';
+import { buildDecisionTour } from './decisionTour';
 
 const stageLabels: Record<RenovationStage, string> = {
   shell: '0. Бетон',
@@ -35,7 +40,7 @@ const stageLabels: Record<RenovationStage, string> = {
 
 export default function App() {
   const [project, setProject] = useState<Project>(createProject);
-  const [dragPreview, setDragPreview] = useState<Project | null>(null);
+  const [dragPreview, setDragPreview] = useState<TransientDrag | null>(null);
   const dragging = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [mode, setMode] = useState<'2d' | '3d' | 'walk' | 'split'>('3d');
@@ -56,8 +61,10 @@ export default function App() {
 
   const [quality, setQuality] = useState<'balanced' | 'high'>('balanced');
   const [stage, setStage] = useState<RenovationStage>('furnished');
+  const [cutawayStyle, setCutawayStyle] = useState<CutawayStyle>('smart');
   const [walkEyeHeight, setWalkEyeHeight] = useState<number>(HUMAN_EYE_HEIGHT_M);
   const [furnitureId, setFurnitureId] = useState<string | null>(null);
+  const [wallPreview, setWallPreview] = useState<DragPose | null>(null);
   const [electricalId, setElectricalId] = useState<string | null>(null);
   const [electricalVisible, setElectricalVisible] = useState(false);
   const [engineeringId, setEngineeringId] = useState<string | null>(null);
@@ -69,8 +76,8 @@ export default function App() {
   const [cameraPose, setCameraPose] = useState<CameraPose | null>(null);
   const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [autoTour, setAutoTour] = useState(false);
-  const [elevationOpen, setElevationOpen] = useState(false);
-  const [compareOpen, setCompareOpen] = useState(false);
+  const [tourPaused, setTourPaused] = useState(false);
+  const [tourIndex, setTourIndex] = useState(0);
 
   const selectFurniture = (id: string | null) => { setElectricalId(null); setEngineeringId(null); setFurnitureId(id) };
   const selectElectrical = (id: string) => { setFurnitureId(null); setEngineeringId(null); setElectricalId(id); if (mode !== 'split') setMode('2d'); setElectricalVisible(true) };
@@ -81,13 +88,29 @@ export default function App() {
   const [mobile, setMobile] = useState<'rooms' | 'settings' | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [variantDialog, setVariantDialog] = useState(false);
-  const [onboarding, setOnboarding] = useState(() => {
-    try { return localStorage.getItem('apartment-studio-onboarding-1') !== 'done' } catch { return false }
+  type Modal = 'onboarding' | 'variant' | 'compare' | 'elevation';
+  const [modal, setModal] = useState<Modal | null>(() => {
+    try { return localStorage.getItem('apartment-studio-onboarding-1') === 'done' ? null : 'onboarding' } catch { return null }
   });
+  const modalOpener = useRef<HTMLElement | null>(null);
+  const openModal = (next: Modal) => {
+    modalOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAutoTour(false);
+    closeContextMenu();
+    setModal(next);
+  };
+  useEffect(() => {
+    if (!modal) {
+      if (modalOpener.current?.isConnected) modalOpener.current.focus({ preventScroll: true });
+      modalOpener.current = null;
+      return;
+    }
+    const dialog = document.querySelector<HTMLElement>('.dialog-backdrop [aria-modal="true"]');
+    if (!dialog?.contains(document.activeElement)) dialog?.querySelector<HTMLElement>('button, input, select')?.focus({ preventScroll: true });
+  }, [modal]);
   const [inspectorTab, setInspectorTab] = useState<{ tab: InspectorTab; request: number }>();
   const closeOnboarding = useCallback(() => {
-    setOnboarding(false);
+    setModal(null);
     try { localStorage.setItem('apartment-studio-onboarding-1', 'done') } catch { /* storage can be unavailable */ }
   }, []);
   const [variantName, setVariantName] = useState('');
@@ -212,23 +235,21 @@ export default function App() {
     onPlan: () => { setMode('2d'); setMobile(null) }
   };
 
-  const previewDrag = (id: string, x: number, z: number, electrical = false, snap = true, kind?: 'furniture' | 'electrical' | 'engineering') => {
-    const preview = structuredClone(projectRef.current);
-    try {
-      if (kind === 'engineering') moveEngineeringItem(preview, id, x, z);
-      else if (electrical || kind === 'electrical') moveElectricalPoint(preview, id, x, z);
-      else moveFurniture(preview, id, x, z, { snap });
-      setDragPreview(preview);
-    } catch { /* keep last valid preview */ }
+  const previewQueue = useMemo(() => dragFrameQueue<DragInput>(input => {
+    if (!dragging.current) return;
+    try { setDragPreview(resolveDrag(projectRef.current, input)); }
+    catch { /* Leave the last valid pose visible. A rejected drop reports the model error. */ }
+  }, run => requestAnimationFrame(run), frame => cancelAnimationFrame(frame)), []);
+  useEffect(() => previewQueue.clear, [previewQueue]);
+  const previewDrag = (id: string, x: number, z: number, electrical = false, snap = true, kind?: DragKind) => {
+    if (dragging.current) previewQueue.push({ kind: kind ?? (electrical ? 'electrical' : 'furniture'), id, x, z, snap });
   };
-  const finishDrag = (id: string, x: number, z: number, electrical = false, snap = true, kind?: 'furniture' | 'electrical' | 'engineering') => {
+  const finishDrag = (id: string, x: number, z: number, electrical = false, snap = true, kind?: DragKind) => {
+    if (!dragging.current) return;
+    previewQueue.clear();
     dragging.current = false;
     setDragPreview(null);
-    if (!mutate(p => {
-      if (kind === 'engineering') moveEngineeringItem(p, id, x, z);
-      else if (electrical || kind === 'electrical') moveElectricalPoint(p, id, x, z);
-      else moveFurniture(p, id, x, z, { snap });
-    })) return;
+    if (!mutate(p => commitDrag(p, { kind: kind ?? (electrical ? 'electrical' : 'furniture'), id, x, z, snap }))) return;
     if (electrical || kind === 'electrical' || kind === 'engineering') return;
     const moved = projectRef.current.variants.find(v => v.id === projectRef.current.activeVariantId)?.furniture.find(f => f.id === id);
     if (moved && moved.roomId !== roomId) {
@@ -237,13 +258,14 @@ export default function App() {
     }
   };
   const cancelDrag = useCallback(() => {
+    previewQueue.clear();
     dragging.current = false;
     setDragPreview(null);
-  }, []);
+  }, [previewQueue]);
 
   const roomViews = useMemo(() => roomPresetViewpoints(project, variant, roomId, walkEyeHeight), [project, variant, roomId, walkEyeHeight]);
 
-  const jumpToPresetView = useCallback((view: { roomId: string; point: [number, number]; yaw: number; pitch: number; eyeHeight: number }) => {
+  const jumpToPresetView = useCallback((view: { roomId: string; point: [number, number]; yaw: number; pitch: number; eyeHeight: number; seated?: boolean }) => {
     setRoomId(view.roomId);
     setWalkRoomId(view.roomId);
     if (mode !== 'walk' && mode !== 'split') setMode('walk');
@@ -251,6 +273,7 @@ export default function App() {
       id: Date.now() + Math.random(),
       mode: 'walk',
       pos: [view.point[0], view.eyeHeight, view.point[1]],
+      seated: view.seated,
       yaw: view.yaw,
       pitch: view.pitch,
     });
@@ -287,6 +310,7 @@ export default function App() {
         roomId: cameraPose.roomId ?? roomId,
         mode: cameraPose.mode,
         pos: [cameraPose.x, cameraPose.y, cameraPose.z],
+        ...(cameraPose.mode === '3d' && cameraPose.target ? { target: cameraPose.target } : {}),
         yaw: cameraPose.yaw,
         pitch: cameraPose.pitch,
       });
@@ -295,21 +319,41 @@ export default function App() {
     }
   };
 
-  // Auto-tour across key rooms of the apartment
+  // Decision-driven renovation tour derived from live audit & viewpoints
+  const tourShots = useMemo(
+    () => (autoTour ? buildDecisionTour(project, variant, walkEyeHeight) : []),
+    [autoTour, project, variant, walkEyeHeight],
+  );
+  const activeTourShot = autoTour && tourShots.length > 0 ? tourShots[tourIndex % tourShots.length] : null;
+
+  const applyTourShot = useCallback((shot: ReturnType<typeof buildDecisionTour>[number]) => {
+    setRoomId(shot.roomId);
+    setWalkRoomId(shot.roomId);
+    if (shot.focusFurnitureId) setFurnitureId(shot.focusFurnitureId);
+    if (mode !== 'walk' && mode !== 'split') setMode('walk');
+    setCameraCommand({
+      id: Date.now() + Math.random(),
+      mode: 'walk',
+      pos: [shot.point[0], shot.eyeHeight, shot.point[1]],
+      yaw: shot.yaw,
+      pitch: shot.pitch,
+      seated: shot.seated,
+      animate: true,
+    });
+  }, [mode]);
+
   useEffect(() => {
-    if (!autoTour) return;
-    const tourRooms = ['entry', 'living', 'bed1', 'bed2', 'bed3', 'bath1', 'bath2'];
-    let idx = Math.max(0, tourRooms.indexOf(roomId));
-    const step = () => {
-      const rId = tourRooms[idx % tourRooms.length];
-      idx++;
-      const views = roomPresetViewpoints(projectRef.current, projectRef.current.variants.find(v => v.id === projectRef.current.activeVariantId)!, rId, walkEyeHeight);
-      if (views[0]) jumpToPresetView(views[0]);
-    };
-    step();
-    const timer = window.setInterval(step, 4000);
+    if (!activeTourShot) return;
+    applyTourShot(activeTourShot);
+  }, [activeTourShot?.id]);
+
+  useEffect(() => {
+    if (!autoTour || tourPaused || tourShots.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setTourIndex(i => (i + 1) % tourShots.length);
+    }, 5200);
     return () => window.clearInterval(timer);
-  }, [autoTour, walkEyeHeight]);
+  }, [autoTour, tourPaused, tourShots.length]);
 
   const toggleHuman186 = () => {
     const existingInRoom = variant.furniture.find(f => f.kind === 'person' && f.roomId === roomId);
@@ -336,20 +380,31 @@ export default function App() {
   };
 
   const openCompare = () => {
-    setAutoTour(false);
-    if (project.variants.length < 2) {
-      if (mutate(p => {
-        const v = p.variants.find(v => v.id === p.activeVariantId)!;
-        p.variants.push(duplicateVariant(v));
-      })) {
-        notify('Создан второй вариант для сравнения — теперь можно менять отделку и сравнивать шторкой.');
-      }
+    // Compare replaces the main renderer. Preserve the workspace composition on remount.
+    if (mode !== '2d' && cameraPose) {
+      setCameraCommand({ id: Date.now(), mode: cameraPose.mode,
+        pos: [cameraPose.x, cameraPose.y, cameraPose.z], target: cameraPose.target,
+        yaw: cameraPose.yaw, pitch: cameraPose.pitch });
     }
-    setCompareOpen(true);
+    openModal('compare');
+  };
+  const duplicateForCompare = (): string | null => {
+    let id: string | null = null;
+    const ok = mutate(p => {
+      const copy = duplicateVariant(p.variants.find(v => v.id === p.activeVariantId)!);
+      p.variants.push(copy);
+      id = copy.id;
+    });
+    return ok ? id : null;
   };
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      const editable = e.target instanceof Element && Boolean(e.target.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"])'));
+      if (modal) {
+        isolateModalKey(e, editable, () => { if (modal === 'onboarding') closeOnboarding(); else setModal(null); });
+        return;
+      }
       if (contextRef.current) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -361,9 +416,9 @@ export default function App() {
         }
         return;
       }
-      if (e.target instanceof Element && (e.target.closest('input,select,textarea') || (e.target instanceof HTMLElement ? e.target.isContentEditable : e.target.closest('[contenteditable]:not([contenteditable="false"])'))))
+      if (editable)
         return;
-      if (dragging.current && e.key !== 'Escape') return;
+      if (dragging.current) return; // The pointer owner handles Escape, including capture release.
       if ((e.key === 'Delete' || e.key === 'Backspace') && (selected || selectedElectrical || selectedEngineering)) {
         e.preventDefault();
         removeSelected();
@@ -382,10 +437,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         setAutoTour(false);
-        setElevationOpen(false);
-        setCompareOpen(false);
         setMobile(null);
-        setVariantDialog(false);
         setElectricalId(null);
         setEngineeringId(null);
         setMeasureMode(false);
@@ -395,7 +447,7 @@ export default function App() {
     };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
-  }, [undo, redo, mode, selected, selectedElectrical, selectedEngineering, removeSelected, closeContextMenu]);
+  }, [undo, redo, mode, selected, selectedElectrical, selectedEngineering, removeSelected, closeContextMenu, modal, closeOnboarding]);
 
   const select = (id: string) => {
     setAutoTour(false);
@@ -486,12 +538,14 @@ export default function App() {
   }
 
   const hasHumanInRoom = variant.furniture.some(f => f.kind === 'person' && f.roomId === roomId);
-  const activeProject = dragPreview ?? project;
-  const activeVariant = dragPreview?.variants.find(v => v.id === project.activeVariantId) ?? variant;
+  const activeVariant = useMemo(() => projectDrag(variant, dragPreview ?? (modal === 'elevation' ? wallPreview : null)), [variant, dragPreview, modal, wallPreview]);
   const sceneMode: '3d' | 'walk' = mode === 'walk' || mode === 'split' ? 'walk' : '3d';
 
   const handleMiniPlanJump = (x: number, z: number, targetRoomId: string) => {
     setAutoTour(false);
+    const landing = nearestWalkPoint(project, stage === 'furnished' ? variant.furniture : [], targetRoomId, [x, z]);
+    if (!landing) { notify('В этой комнате нет свободного места для прогулки.', true); return; }
+    [x, z] = landing;
     setRoomId(targetRoomId);
     setWalkRoomId(targetRoomId);
     if (mode === 'walk' || mode === 'split') {
@@ -509,7 +563,7 @@ export default function App() {
   };
 
   return <div className="app">
-    <header className="header">
+    <header className="header" inert={!!modal}>
       <div className="brand">
         <button
           className={`icon-button panel-toggle-btn ${!sidebarCollapsed ? 'panel-open' : ''}`}
@@ -544,7 +598,7 @@ export default function App() {
         }}>
           {project.variants.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
         </select>
-        <button className="icon-button help-button" aria-label="Как пользоваться" title="Как пользоваться" onClick={() => setOnboarding(true)}>
+        <button className="icon-button help-button" aria-label="Как пользоваться" title="Как пользоваться" onClick={() => openModal('onboarding')}>
           <CircleHelp size={16} />
         </button>
         <button
@@ -562,7 +616,7 @@ export default function App() {
         </button>
       </div>
     </header>
-    <div className="mobile-bar">
+    <div className="mobile-bar" inert={!!modal}>
       <button onClick={() => setMobile(mobile === 'rooms' ? null : 'rooms')}>
         <PanelLeft size={16} />
         Помещения
@@ -573,7 +627,7 @@ export default function App() {
         Настройки
       </button>
     </div>
-    <main className={`workspace ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed' : ''}`}>
+    <main inert={!!modal} className={`workspace ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed' : ''}`}>
       <aside className={`room-sidebar ${mobile === 'rooms' ? 'mobile-open' : ''}`}>
         <div className="sidebar-title">
           <h2>Помещения</h2>
@@ -608,7 +662,7 @@ export default function App() {
         <div className="project-tools">
           <button onClick={() => {
             setVariantName(variant.name);
-            setVariantDialog(true);
+            openModal('variant');
           }}>
             <Copy size={15} />
             Варианты и название
@@ -679,11 +733,24 @@ export default function App() {
               <button className="fit-view" title="Сохранить текущий ракурс камеры" onClick={saveCurrentView}>
                 <BookmarkPlus size={14} />
               </button>
-              <button className={`fit-view ${autoTour ? 'active-tool' : ''}`} aria-pressed={autoTour} title="Авто-тур по комнатам квартиры" onClick={() => setAutoTour(v => !v)}>
+              <button className={`fit-view ${autoTour ? 'active-tool' : ''}`} aria-pressed={autoTour} title="Сюжетный тур по решениям ремонта и аудиту" onClick={() => {
+                setAutoTour(v => {
+                  const next = !v;
+                  if (next) { setTourIndex(0); setTourPaused(false); }
+                  return next;
+                });
+              }}>
                 {autoTour ? <Square size={13} /> : <Play size={13} />}
                 Тур
               </button>
             </div>}
+            {mode === '3d' && <label className="image-quality toolbar-select" title="Режим разреза стен в 3D-обзоре">
+              <select aria-label="Режим разреза стен" value={cutawayStyle} onChange={e => setCutawayStyle(e.target.value as CutawayStyle)}>
+                <option value="smart">Разрез: умный</option>
+                <option value="classic">Разрез: 1,2 м</option>
+                <option value="full">Стены: полные</option>
+              </select>
+            </label>}
             <div className="toolbar-pill-group">
               <button className={`fit-view ${hasHumanInRoom ? 'active-tool' : ''}`} title="Поставить или убрать фигуру человека ростом 186 см для оценки масштаба" onClick={toggleHuman186}>
                 <User size={14} />
@@ -693,7 +760,7 @@ export default function App() {
                 <Compass size={14} />
                 Зоны
               </button>
-              <button className="fit-view" title="Открыть 2D-развёртку стен с точными высотами розеток и мебели" onClick={() => setElevationOpen(true)}>
+              <button className="fit-view" title="Открыть 2D-развёртку стен с точными высотами розеток и мебели" onClick={() => openModal('elevation')}>
                 <LayoutTemplate size={14} />
                 Развёртка
               </button>
@@ -726,6 +793,24 @@ export default function App() {
             </label>}
           </div>
 
+          {activeTourShot && <div className="tour-story-bar" role="region" aria-label="Сюжетный тур по ремонту">
+            <div className="tour-story-copy">
+              <span className="tour-step-pill">{`${(tourIndex % tourShots.length) + 1}/${tourShots.length}`}</span>
+              <div>
+                <strong>{activeTourShot.title}</strong>
+                <span>{activeTourShot.subtitle}</span>
+              </div>
+            </div>
+            <div className="tour-story-actions">
+              <button aria-label="Предыдущий шаг тура" onClick={() => { setTourPaused(true); setTourIndex(i => (i - 1 + tourShots.length) % tourShots.length); }}>←</button>
+              <button onClick={() => setTourPaused(p => !p)}>{tourPaused ? 'Авто' : 'Пауза'}</button>
+              <button aria-label="Следующий шаг тура" onClick={() => { setTourPaused(true); setTourIndex(i => (i + 1) % tourShots.length); }}>→</button>
+              {activeTourShot.action === 'audit' && <button onClick={() => { setTourPaused(true); setInspectorCollapsed(false); setInspectorTab({ tab: 'audit', request: Date.now() }); }}>Аудит</button>}
+              {activeTourShot.action === 'compare' && <button onClick={() => { setTourPaused(true); openCompare(); }}>Сравнить</button>}
+              <button aria-label="Завершить тур" onClick={() => setAutoTour(false)}>×</button>
+            </div>
+          </div>}
+
           {mode !== '2d' && stage !== 'furnished' && <div className="stage-banner">
             <span>{`Показана стадия «${stageLabels[stage]}» — мебель скрыта для осмотра стен и инженерии.`}</span>
             <button onClick={() => setStage('furnished')}>Вернуть мебель</button>
@@ -752,16 +837,16 @@ export default function App() {
           </div>}
         </div>
 
-        {compareOpen ? <div className="compare-placeholder">Режим сравнения вариантов открыт…</div> : mode === '2d' ? <div className="plan-stage">
-          <Plan project={activeProject} variant={activeVariant} selectedRoom={roomId} selectedFurniture={furnitureId} onSelect={select} onEnterRoom={id => { select(id); setMode('split'); }} onFurniture={selectFurniture} electricalVisible={electricalVisible} selectedElectrical={electricalId} onElectrical={selectElectrical} engineeringVisible={engineeringVisible} selectedEngineering={engineeringId} onEngineering={selectEngineering} lifeZonesVisible={lifeZonesVisible} auditOverlayVisible={auditOverlayVisible} deliveryHighlightId={deliveryHighlightId} measureMode={measureMode} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
+        {modal === 'compare' ? <div className="compare-placeholder">Режим сравнения вариантов открыт…</div> : mode === '2d' ? <div className="plan-stage">
+          <Plan project={project} dragPreview={dragPreview} committedVariant={variant} variant={activeVariant} selectedRoom={roomId} selectedFurniture={furnitureId} onSelect={select} onEnterRoom={id => { select(id); setMode('split'); }} onFurniture={selectFurniture} electricalVisible={electricalVisible} selectedElectrical={electricalId} onElectrical={selectElectrical} engineeringVisible={engineeringVisible} selectedEngineering={engineeringId} onEngineering={selectEngineering} lifeZonesVisible={lifeZonesVisible} auditOverlayVisible={auditOverlayVisible} deliveryHighlightId={deliveryHighlightId} measureMode={measureMode} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
         </div> : mode === 'split' ? <div className="split-stage">
           <div className="split-pane split-plan">
-            <Plan project={activeProject} variant={activeVariant} selectedRoom={roomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} electricalVisible={electricalVisible} selectedElectrical={electricalId} onElectrical={selectElectrical} engineeringVisible={engineeringVisible} selectedEngineering={engineeringId} onEngineering={selectEngineering} lifeZonesVisible={lifeZonesVisible} auditOverlayVisible={auditOverlayVisible} deliveryHighlightId={deliveryHighlightId} cameraPose={cameraPose} measureMode={measureMode} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
+            <Plan project={project} dragPreview={dragPreview} committedVariant={variant} variant={activeVariant} selectedRoom={roomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} electricalVisible={electricalVisible} selectedElectrical={electricalId} onElectrical={selectElectrical} engineeringVisible={engineeringVisible} selectedEngineering={engineeringId} onEngineering={selectEngineering} lifeZonesVisible={lifeZonesVisible} auditOverlayVisible={auditOverlayVisible} deliveryHighlightId={deliveryHighlightId} cameraPose={cameraPose} measureMode={measureMode} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
           </div>
           <div className="split-pane split-scene">
-            <Scene project={activeProject} variant={activeVariant} mode="walk" selectedRoom={walkRoomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} onSurface={selectSurface} onContext={openContextMenu} quality={quality} stage={stage} showElectrical3D={electricalVisible} showLifeZones={lifeZonesVisible} walkEyeHeight={walkEyeHeight} cameraCommand={cameraCommand} onCameraPose={setCameraPose} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
+            <Scene interactive={!modal} project={project} interactionActive={!!dragPreview} variant={activeVariant} mode="walk" selectedRoom={walkRoomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} onSurface={selectSurface} onContext={openContextMenu} quality={quality} stage={stage} showElectrical3D={electricalVisible} showLifeZones={lifeZonesVisible} walkEyeHeight={walkEyeHeight} cameraCommand={cameraCommand} onCameraPose={setCameraPose} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />
           </div>
-        </div> : <Scene project={activeProject} variant={activeVariant} mode={sceneMode} selectedRoom={mode === 'walk' ? walkRoomId : roomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} onSurface={selectSurface} onContext={openContextMenu} quality={quality} stage={stage} showElectrical3D={electricalVisible} showLifeZones={lifeZonesVisible} walkEyeHeight={walkEyeHeight} cameraCommand={cameraCommand} onCameraPose={setCameraPose} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />}
+        </div> : <Scene interactive={!modal} project={project} interactionActive={!!dragPreview} variant={activeVariant} mode={sceneMode} selectedRoom={mode === 'walk' ? walkRoomId : roomId} selectedFurniture={furnitureId} onSelect={select} onFurniture={selectFurniture} onSurface={selectSurface} onContext={openContextMenu} quality={quality} stage={stage} cutawayStyle={cutawayStyle} showElectrical3D={electricalVisible} showLifeZones={lifeZonesVisible} walkEyeHeight={walkEyeHeight} cameraCommand={cameraCommand} onCameraPose={setCameraPose} onDragStart={() => { dragging.current = true }} onDrag={previewDrag} onDragEnd={finishDrag} onDragCancel={cancelDrag} />}
         {contextTarget && validContextTarget(project, contextTarget) && <SceneContextMenu target={contextTarget} roomName={project.rooms.find(r => r.id === contextTarget.roomId)!.name} furnitureName={contextTarget.furnitureId ? kindNames[variant.furniture.find(f => f.id === contextTarget.furnitureId)!.kind] : undefined} onClose={closeContextMenu} onFurniture={configureContextFurniture} onAdd={addContextFurniture} onSurface={() => {
           if (contextTarget.surface) selectSurface(contextTarget.roomId, contextTarget.surface, contextTarget.wallIndex);
           closeContextMenu();
@@ -848,7 +933,7 @@ export default function App() {
           }}
           onOpenElevation={targetRoomId => {
             if (targetRoomId) setRoomId(targetRoomId);
-            setElevationOpen(true);
+            openModal('elevation');
           }}
           onOpenCompare={openCompare}
           onPreviewStage={nextStage => {
@@ -878,19 +963,28 @@ export default function App() {
         />
       </div>
     </main>
-    {notice && <div className={`toast ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>
+    {notice && <div inert={!!modal} className={`toast ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>
       <span>{notice.text}</span>
       <button aria-label="Закрыть сообщение" onClick={() => setNotice(null)}>×</button>
     </div>}
-    {onboarding && <Onboarding onClose={closeOnboarding} onImport={file => void importFile(file)} onOpenSizes={() => {
+    {modal === 'onboarding' && <Onboarding onClose={closeOnboarding} onImport={file => void importFile(file)} onOpenSizes={() => {
       closeOnboarding();
       setMode('2d');
       setMobile('settings');
       setInspectorTab({ tab: 'sizes', request: Date.now() });
     }} />}
-    {elevationOpen && <WallElevation project={project} variant={variant} roomId={roomId} initialWallIndex={surfaceSelection?.wallIndex} onSelectRoom={select} onClose={() => setElevationOpen(false)} />}
-    {compareOpen && <VariantCompare project={project} roomId={roomId} stage={stage} onClose={() => setCompareOpen(false)} />}
-    {variantDialog && <div className="dialog-backdrop" onClick={() => setVariantDialog(false)}>
+    {modal === 'elevation' && <WallElevation project={project} variant={variant} roomId={roomId} mutate={mutate}
+      initialItem={electricalId ? { kind: 'electrical', id: electricalId } : engineeringId ? { kind: 'engineering', id: engineeringId } : furnitureId ? { kind: 'furniture', id: furnitureId } : null}
+      initialWallIndex={electricalId || engineeringId || furnitureId ? null : surfaceSelection?.wallIndex}
+      onSelectRoom={select} onPreview={setWallPreview} onSelectItem={item => {
+        setElectricalId(item.kind === 'electrical' ? item.id : null);
+        setEngineeringId(item.kind === 'engineering' ? item.id : null);
+        setFurnitureId(item.kind === 'furniture' ? item.id : null);
+        if (item.kind === 'electrical') setElectricalVisible(true);
+        if (item.kind === 'engineering') setEngineeringVisible(true);
+      }} onClose={() => setModal(null)} />}
+    {modal === 'compare' && <VariantCompare onDuplicate={duplicateForCompare} project={project} roomId={roomId} stage={stage} onClose={() => setModal(null)} />}
+    {modal === 'variant' && <div className="dialog-backdrop" onClick={() => setModal(null)}>
       <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="variant-title" onClick={e => e.stopPropagation()}>
         <h2 id="variant-title">Варианты дизайна</h2>
         <p>Каждый вариант сохраняет свою отделку, мебель, свет, двери, плинтус и электрику.</p>
@@ -899,7 +993,7 @@ export default function App() {
           <input autoFocus aria-label="Название варианта" value={variantName} maxLength={80} onChange={e => setVariantName(e.target.value)} />
         </label>
         <div className="dialog-actions">
-          <button className="outline" onClick={() => setVariantDialog(false)}>Закрыть</button>
+          <button className="outline" onClick={() => setModal(null)}>Закрыть</button>
           <button className="outline" onClick={() => {
             mutate(p => {
               const v = p.variants.find(v => v.id === p.activeVariantId)!;
@@ -907,7 +1001,7 @@ export default function App() {
               p.variants.push(copied);
               p.activeVariantId = copied.id;
             });
-            setVariantDialog(false);
+            setModal(null);
             setFurnitureId(null);
             setElectricalId(null);
             notify('Создан независимый вариант.');
@@ -919,7 +1013,7 @@ export default function App() {
             mutate(p => {
               p.variants.find(v => v.id === p.activeVariantId)!.name = variantName.trim();
             });
-            setVariantDialog(false);
+            setModal(null);
           }}>Переименовать</button>
         </div>
       </section>

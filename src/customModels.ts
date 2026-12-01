@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { disposeObjects } from './sceneRendering';
 import { id } from './model';
 
 const DB_NAME = 'apartment-studio-glb-v1';
@@ -80,11 +81,11 @@ export function attachCustomGlbToFurnitureGroup(
     if (cancelled || !buffer) return;
     const loader = new GLTFLoader();
     loader.parse(buffer.slice(0), '', gltf => {
-      if (cancelled) return;
       const model = gltf.scene;
+      if (cancelled) { disposeObjects(model); return; }
       const bounds = new THREE.Box3().setFromObject(model, true);
       const size = bounds.getSize(new THREE.Vector3());
-      if (size.x < 1e-5 || size.y < 1e-5 || size.z < 1e-5) return;
+      if (size.x < 1e-5 || size.y < 1e-5 || size.z < 1e-5) { disposeObjects(model); return; }
       const center = bounds.getCenter(new THREE.Vector3());
       model.position.set(-center.x, -bounds.min.y, -center.z);
       const normalized = new THREE.Group();
@@ -93,16 +94,15 @@ export function attachCustomGlbToFurnitureGroup(
       normalized.position.y = elevation;
       normalized.traverse(o => {
         o.userData.furnitureId = furnitureId;
-        o.userData.roomId = roomId;
+        o.userData.roomId = container.userData.roomId ?? roomId;
         if (o instanceof THREE.Mesh) {
           o.castShadow = true;
           o.receiveShadow = true;
         }
       });
       // Replace fallback placeholder children safely.
-      for (const child of [...container.children]) {
-        container.remove(child);
-      }
+      disposeObjects(container);
+      container.clear();
       container.add(normalized);
       onLoaded?.();
     }, () => {

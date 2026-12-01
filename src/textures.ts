@@ -85,34 +85,45 @@ export function materialBumpImage(m: Material): string | null {
   const w = canvas.width, h = canvas.height;
   ctx.fillStyle = '#c8c8c8';
   ctx.fillRect(0, 0, w, h);
-  let seed = 313;
+  // Couple seed and joint geometry with materialImage() so color & relief register identically.
+  let seed = 127;
   const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const edges = (jointMetres: number, color: string) => {
+    const sx = Math.max(1, w * jointMetres / m.width / 2);
+    const sy = Math.max(1, h * jointMetres / m.height / 2);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, sx, h); ctx.fillRect(w - sx, 0, sx, h);
+    ctx.fillRect(0, 0, w, sy); ctx.fillRect(0, h - sy, w, sy);
+  };
   if (m.pattern === 'wood') {
-    for (let i = 0; i < 90; i++) {
-      const x = rand() * w;
-      ctx.strokeStyle = rand() > .5 ? 'rgba(255,255,255,.16)' : 'rgba(60,60,60,.18)';
-      ctx.lineWidth = .6 + rand() * 1.1;
+    for (let i = 0; i < 220; i++) {
+      const x = rand() * w, phase = rand() * Math.PI * 2, amplitude = w * (.006 + rand() * .02);
+      const dark = rand() > .52;
+      const alpha = .06 + rand() * .16;
+      const lw = .4 + rand() * .75;
+      ctx.strokeStyle = dark ? `rgba(55,55,55,${alpha})` : `rgba(245,245,245,${alpha})`;
+      ctx.lineWidth = lw;
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + (rand() - .5) * 4, h);
+      for (let j = 0; j <= 40; j++) {
+        const t = j / 40, px = x + Math.sin(t * Math.PI * 2 + phase) * amplitude +
+          Math.sin(t * Math.PI * 4 + phase) * amplitude * .25;
+        if (j === 0) ctx.moveTo(px, 0); else ctx.lineTo(px, t * h);
+      }
       ctx.stroke();
     }
-    const sx = Math.max(1, w * .0014 / m.width);
-    const sy = Math.max(1, h * .0014 / m.height);
-    ctx.fillStyle = '#404040';
-    ctx.fillRect(0, 0, sx, h); ctx.fillRect(w - sx, 0, sx, h);
-    ctx.fillRect(0, 0, w, sy); ctx.fillRect(0, h - sy, w, sy);
+    edges(.0007, '#404040');
   } else if (m.pattern === 'tile') {
-    const sx = Math.max(1.5, w * .0025 / m.width);
-    const sy = Math.max(1.5, h * .0025 / m.height);
-    ctx.fillStyle = '#252525';
-    ctx.fillRect(0, 0, sx, h); ctx.fillRect(w - sx, 0, sx, h);
-    ctx.fillRect(0, 0, w, sy); ctx.fillRect(0, h - sy, w, sy);
-  } else if (m.pattern === 'stone') {
     for (let i = 0; i < 900; i++) {
-      const v = Math.round(145 + (rand() - .5) * 90);
+      const v = Math.round(196 + (rand() - .5) * 28);
       ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(rand() * w, rand() * h, 1.5, 1.5);
+      ctx.fillRect(rand() * w, rand() * h, 1.2, 1.2);
+    }
+    edges(.002, '#242424');
+  } else if (m.pattern === 'stone') {
+    for (let i = 0; i < 1200; i++) {
+      const v = Math.round(150 + (rand() - .5) * 86);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(rand() * w, rand() * h, 1.4, 1.4);
     }
   }
   const url = canvas.toDataURL();
@@ -121,7 +132,14 @@ export function materialBumpImage(m: Material): string | null {
   return url;
 }
 
-export function surfaceMaterial(m: Material, w: number, h: number, maxAnisotropy = 8, onReady?: () => void): THREE.MeshStandardMaterial {
+export function surfaceMaterial(
+  m: Material,
+  w: number,
+  h: number,
+  maxAnisotropy = 8,
+  onReady?: () => void,
+  uvOffsetMetres?: [number, number],
+): THREE.MeshStandardMaterial {
   let notify = onReady;
   const loader = new THREE.TextureLoader();
   const texture = loader.load(materialImage(m), () => {
@@ -132,7 +150,10 @@ export function surfaceMaterial(m: Material, w: number, h: number, maxAnisotropy
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(w / m.width, h / m.height);
-  texture.center.set(.5, .5);
+  if (uvOffsetMetres) {
+    texture.offset.set(uvOffsetMetres[0] / m.width, uvOffsetMetres[1] / m.height);
+  }
+  texture.center.set(uvOffsetMetres ? 0 : .5, uvOffsetMetres ? 0 : .5);
   texture.rotation = m.rotation * Math.PI / 180;
   texture.anisotropy = Math.min(8, maxAnisotropy);
 
@@ -142,7 +163,10 @@ export function surfaceMaterial(m: Material, w: number, h: number, maxAnisotropy
     bumpMap = loader.load(bumpUrl, () => { notify?.(); });
     bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
     bumpMap.repeat.set(w / m.width, h / m.height);
-    bumpMap.center.set(.5, .5);
+    if (uvOffsetMetres) {
+      bumpMap.offset.set(uvOffsetMetres[0] / m.width, uvOffsetMetres[1] / m.height);
+    }
+    bumpMap.center.set(uvOffsetMetres ? 0 : .5, uvOffsetMetres ? 0 : .5);
     bumpMap.rotation = m.rotation * Math.PI / 180;
     bumpMap.anisotropy = Math.min(4, maxAnisotropy);
   }

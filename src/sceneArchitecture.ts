@@ -1,14 +1,19 @@
 import * as THREE from 'three';
 import { type Project, type RenovationStage, type Variant, solidSpans } from './model';
+import { engineeringHeight } from './wallEditor';
 import { openingHeights } from './openingHeights';
 import { doorSwingInfo } from './roomMeasures';
 import { wallFaceSpans } from './wallSides';
+import { disposeObjects } from './sceneRendering';
 import { lifeZonePolygons } from './viewpoints';
 
-export function buildDoorAssemblies(project: Project, variant: Variant, stage: RenovationStage, mode: '3d' | 'walk'): THREE.Group {
+import { type CutawayStyle } from './wallCutaway';
+
+export function buildDoorAssemblies(project: Project, variant: Variant, stage: RenovationStage, mode: '3d' | 'walk', cutawayStyle: CutawayStyle = 'classic'): THREE.Group {
   const group = new THREE.Group();
   const scale = project.scale;
-  const wallH = (mode === 'walk' ? project.ceilingHeight : 1.18) / scale;
+  const fullHeight = mode === 'walk' || cutawayStyle !== 'classic';
+  const wallH = (fullHeight ? project.ceilingHeight : 1.18) / scale;
   const showLeaves = stage === 'finishes' || stage === 'furnished';
   const doorColor = variant.doorColor ?? '#dfd8cc';
   const hidden = variant.doorStyle === 'hidden';
@@ -18,15 +23,22 @@ export function buildDoorAssemblies(project: Project, variant: Variant, stage: R
   const handleMat = showLeaves ? new THREE.MeshStandardMaterial({ color: '#8f9396', metalness: .72, roughness: .28 }) : null;
   const roughJambMat = !showLeaves ? new THREE.MeshStandardMaterial({ color: '#b5ada0', roughness: .92 }) : null;
 
-  for (const w of project.walls) {
+  project.walls.forEach((w, wallIndex) => {
     const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
-    if (!len) continue;
+    if (!len) return;
     const ux = (w.b[0] - w.a[0]) / len, uz = (w.b[1] - w.a[1]) / len;
     const angle = -Math.atan2(uz, ux);
     for (const o of w.openings ?? []) {
       if (o.kind !== 'door') continue;
       const head = Math.min((o.headHeight ?? openingHeights.door) / scale, wallH);
       const jambMat = (showLeaves ? frameMat : roughJambMat)!;
+      const tagCutaway = <T extends THREE.Object3D>(obj: T): T => {
+        if (mode === '3d' && cutawayStyle === 'smart') {
+          obj.userData.cutawayWallIndex = wallIndex;
+          obj.userData.cutawayUpper = true;
+        }
+        return obj;
+      };
       // Door jambs
       for (const t of [o.start, o.end]) {
         const jamb = new THREE.Mesh(new THREE.BoxGeometry(.045, head, hidden ? .135 : .175), jambMat);
@@ -34,16 +46,16 @@ export function buildDoorAssemblies(project: Project, variant: Variant, stage: R
         jamb.rotation.y = angle;
         jamb.castShadow = true;
         jamb.receiveShadow = true;
-        group.add(jamb);
+        group.add(tagCutaway(jamb));
       }
-      // Top transom casing in walk mode
-      if (mode === 'walk' && showLeaves && !hidden && frameMat) {
+      // Top transom casing when full height
+      if (fullHeight && showLeaves && !hidden && frameMat) {
         const mid = (o.start + o.end) / 2;
         const header = new THREE.Mesh(new THREE.BoxGeometry(o.end - o.start + .09, .055 / scale, .178), frameMat);
         header.position.set(w.a[0] + ux * mid, head, w.a[1] + uz * mid);
         header.rotation.y = angle;
         header.castShadow = true;
-        group.add(header);
+        group.add(tagCutaway(header));
       }
       if (!showLeaves || !leafMat || !handleMat) continue;
       const swing = doorSwingInfo(project, w, o);
@@ -85,9 +97,9 @@ export function buildDoorAssemblies(project: Project, variant: Variant, stage: R
           pivot.add(lever);
         }
       }
-      group.add(pivot);
+      group.add(tagCutaway(pivot));
     }
-  }
+  });
   return group;
 }
 
@@ -135,18 +147,18 @@ export function buildSkirtingBoards(project: Project, variant: Variant, stage: R
   return group;
 }
 
-export function buildWindowCurtains(project: Project, stage: RenovationStage, mode: '3d' | 'walk'): THREE.Group {
+export function buildWindowCurtains(project: Project, stage: RenovationStage, mode: '3d' | 'walk', cutawayStyle: CutawayStyle = 'classic'): THREE.Group {
   const group = new THREE.Group();
-  if (stage !== 'furnished' || mode !== 'walk') return group;
+  if (stage !== 'furnished' || (mode !== 'walk' && cutawayStyle === 'classic')) return group;
   const scale = project.scale;
   const ceilH = project.ceilingHeight / scale;
   const drapeMat = new THREE.MeshStandardMaterial({ color: '#e5dfd3', roughness: .94 });
   const sheerMat = new THREE.MeshStandardMaterial({ color: '#faf9f5', transparent: true, opacity: .36, roughness: .95, depthWrite: false });
   const railMat = new THREE.MeshStandardMaterial({ color: '#6b6f70', metalness: .6, roughness: .35 });
 
-  for (const w of project.walls) {
+  project.walls.forEach((w, wallIndex) => {
     const len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
-    if (!len) continue;
+    if (!len) return;
     const ux = (w.b[0] - w.a[0]) / len, uz = (w.b[1] - w.a[1]) / len;
     const nx = -uz, nz = ux;
     const angle = -Math.atan2(uz, ux);
@@ -160,6 +172,10 @@ export function buildWindowCurtains(project: Project, stage: RenovationStage, mo
       const cx = w.a[0] + ux * mid + nx * insideRoom * (.15 / scale);
       const cz = w.a[1] + uz * mid + nz * insideRoom * (.15 / scale);
       const cg = new THREE.Group();
+      if (mode === '3d' && cutawayStyle === 'smart') {
+        cg.userData.cutawayWallIndex = wallIndex;
+        cg.userData.cutawayUpper = true;
+      }
       cg.position.set(cx, 0, cz);
       cg.rotation.y = angle;
       const rail = new THREE.Mesh(new THREE.BoxGeometry(width, .022 / scale, .022 / scale), railMat);
@@ -177,7 +193,7 @@ export function buildWindowCurtains(project: Project, stage: RenovationStage, mo
       }
       group.add(cg);
     }
-  }
+  });
   return group;
 }
 
@@ -216,6 +232,7 @@ export function buildElectricalAndEngineering3D(project: Project, variant: Varia
       const box = new THREE.Group();
       const px = bestDist < .45 ? bestX : pt.x;
       const pz = bestDist < .45 ? bestZ : pt.z;
+      box.userData.electricalId = pt.id;
       box.position.set(px, pt.height / scale, pz);
       box.rotation.y = bestAngle;
       const wSize = (pt.type === 'socket' ? .14 : .085) / scale;
@@ -243,29 +260,24 @@ export function buildElectricalAndEngineering3D(project: Project, variant: Varia
     const radMat = new THREE.MeshStandardMaterial({ color: '#ecebe6', metalness: .2, roughness: .4 });
     const acMat = new THREE.MeshStandardMaterial({ color: '#f2f1ed', roughness: .35 });
     for (const it of variant.engineering?.items ?? []) {
+      const h = engineeringHeight(it, project.ceilingHeight);
+      let mesh: THREE.Mesh;
+      const pipeLength = Math.max(.001, project.ceilingHeight - h);
       if (it.type === 'riser') {
-        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(.055 / scale, .055 / scale, project.ceilingHeight / scale, 12), pipeMat);
-        pipe.position.set(it.x, project.ceilingHeight / 2 / scale, it.z);
-        group.add(pipe);
+        mesh = new THREE.Mesh(new THREE.CylinderGeometry(.055 / scale, .055 / scale, pipeLength / scale, 12), pipeMat);
       } else if (it.type === 'radiator') {
-        const rad = new THREE.Mesh(new THREE.BoxGeometry(.85 / scale, .52 / scale, .10 / scale), radMat);
-        rad.position.set(it.x, .42 / scale, it.z);
-        rad.castShadow = true;
-        group.add(rad);
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(.85 / scale, .52 / scale, .10 / scale), radMat);
       } else if (it.type === 'ac') {
-        const ac = new THREE.Mesh(new THREE.BoxGeometry(.82 / scale, .28 / scale, .20 / scale), acMat);
-        ac.position.set(it.x, Math.min(project.ceilingHeight - .25, 2.45) / scale, it.z);
-        ac.castShadow = true;
-        group.add(ac);
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(.82 / scale, .28 / scale, .20 / scale), acMat);
       } else if (it.type === 'manifold') {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(.48 / scale, .62 / scale, .14 / scale), pipeMat);
-        box.position.set(it.x, 1.1 / scale, it.z);
-        group.add(box);
-      } else if (it.type === 'drain') {
-        const drain = new THREE.Mesh(new THREE.BoxGeometry(.18 / scale, .012 / scale, .18 / scale), pipeMat);
-        drain.position.set(it.x, .008 / scale, it.z);
-        group.add(drain);
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(.48 / scale, .62 / scale, .14 / scale), pipeMat);
+      } else {
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(.18 / scale, .012 / scale, .18 / scale), pipeMat);
       }
+      mesh.castShadow = it.type === 'radiator' || it.type === 'ac';
+      mesh.position.set(it.x, (h + (it.type === 'riser' ? pipeLength / 2 : 0)) / scale, it.z);
+      mesh.userData.engineeringId = it.id;
+      group.add(mesh);
     }
     // Heated floor warm amber overlay in rough stage
     if (stage === 'rough') {
@@ -285,29 +297,41 @@ export function buildElectricalAndEngineering3D(project: Project, variant: Varia
   return group;
 }
 
-export function buildLifeZones3D(project: Project, variant: Variant): THREE.Group {
-  const group = new THREE.Group();
-  const zones = lifeZonePolygons(project, variant);
-  const colors: Record<string, string> = {
-    clearance: '#d97706',
-    seating: '#2f7a62',
-    tv_cone: '#2563eb',
-  };
-  for (const zone of zones) {
-    const color = colors[zone.kind] ?? '#2f7a62';
-    const shape = new THREE.Shape(zone.polygon.map(([x, z]) => new THREE.Vector2(x, -z)));
-    const geom = new THREE.ShapeGeometry(shape);
-    geom.rotateX(-Math.PI / 2);
-    const fill = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity: .18, side: THREE.DoubleSide, depthWrite: false,
-    }));
-    fill.position.y = .024;
-    group.add(fill);
-    const border = new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(zone.polygon.map(([x, z]) => new THREE.Vector3(x, .028, z))),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity: .75 }),
-    );
-    group.add(border);
+/** All life zones are convex quads. Retain their buffers as the furniture pose changes. */
+export function syncLifeZones3D(layer: THREE.Group, project: Project, variant: Variant | null) {
+  const previous = new Map(layer.children.map(o => [o.name, o]));
+  for (const zone of variant ? lifeZonePolygons(project, variant) : []) {
+    const color = { clearance: '#d97706', seating: '#2f7a62', tv_cone: '#2563eb' }[zone.kind];
+    let object = previous.get(zone.id);
+    if (!object) {
+      object = new THREE.Group();
+      object.name = zone.id;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+      geometry.setIndex([0, 1, 2, 0, 2, 3]);
+      const fill = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: .18, side: THREE.DoubleSide, depthWrite: false,
+      }));
+      const border = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: .75 }));
+      border.geometry.setAttribute('position', geometry.attributes.position);
+      fill.position.y = .024; border.position.y = .028;
+      object.add(fill, border); layer.add(object);
+    }
+    previous.delete(zone.id);
+    const fill = object.children[0] as THREE.Mesh;
+    const pos = fill.geometry.attributes.position;
+    if (zone.polygon.some(([x,z],i) => pos.getX(i) !== Math.fround(x) || pos.getZ(i) !== Math.fround(z))) {
+      zone.polygon.forEach(([x,z],i) => pos.setXYZ(i, x, 0, z));
+      pos.needsUpdate = true;
+      fill.geometry.computeBoundingSphere();
+      (object.children[1] as THREE.LineLoop).geometry.computeBoundingSphere();
+    }
   }
-  return group;
+  for (const removed of previous.values()) { layer.remove(removed); disposeObjects(removed); }
+}
+
+export function buildLifeZones3D(project: Project, variant: Variant): THREE.Group {
+  const layer = new THREE.Group();
+  syncLifeZones3D(layer, project, variant);
+  return layer;
 }

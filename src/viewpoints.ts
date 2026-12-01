@@ -15,10 +15,14 @@ import {
   roomInteriorTarget,
 } from './model';
 import { openingHeights } from './openingHeights';
+import { engineeringHeight, wallFrame } from './wallEditor';
 import { roomWalls, wallTitle } from './openings';
 import { roomWalkView } from './walkCamera';
 
 export interface CameraPose {
+  /** Actual horizontal projection in radians. */
+  hFov: number;
+  target?: [number, number, number];
   x: number;
   z: number;
   y: number;
@@ -36,6 +40,7 @@ export interface PresetViewpoint {
   yaw: number;
   pitch: number;
   eyeHeight: number;
+  seated?: boolean;
 }
 
 function yawFromTo(from: Point, to: Point): number {
@@ -146,6 +151,7 @@ export function roomPresetViewpoints(project: Project, variant: Variant, roomId:
       yaw: yawFromTo([sofa.x, sofa.z], lookTarget),
       pitch: -.03,
       eyeHeight: 1.15,
+      seated: true,
     });
   }
 
@@ -179,6 +185,7 @@ export function roomPresetViewpoints(project: Project, variant: Variant, roomId:
       yaw: yawFromTo(pt, [desk.x, desk.z]),
       pitch: -.08,
       eyeHeight: 1.22,
+      seated: true,
     });
   }
 
@@ -314,27 +321,19 @@ export function buildWallElevation(project: Project, variant: Variant, roomId: s
   const rw = roomWalls(project, roomId).find(w => w.index === wallIndex);
   if (!rw) return null;
   const { wall, faceStart: spanStart, faceEnd: spanEnd } = rw;
-  const wallLen = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1]);
-  if (!wallLen) return null;
-  const ux = (wall.b[0] - wall.a[0]) / wallLen;
-  const uz = (wall.b[1] - wall.a[1]) / wallLen;
-  const nx = -uz;
-  const nz = ux;
-  const scale = project.scale;
-  const lengthM = (spanEnd - spanStart) * scale;
+  const frame = wallFrame(project, rw, roomId);
+  if (!frame) return null;
+  const scale = project.scale, lengthM = frame.lengthM;
   const projectPt = (pt: Point) => {
-    const dx = pt[0] - wall.a[0];
-    const dz = pt[1] - wall.a[1];
-    const t = dx * ux + dz * uz;
-    const dist = Math.abs(dx * nx + dz * nz) * scale;
-    return { uM: (t - spanStart) * scale, distM: dist };
+    const { uM, offsetM } = frame.project(pt);
+    return { uM, distM: Math.abs(offsetM) };
   };
 
   const openings: ElevationOpening[] = [];
   for (const o of wall.openings ?? []) {
     if (o.end <= spanStart + 1e-4 || o.start >= spanEnd - 1e-4) continue;
-    const u0 = Math.max(0, (o.start - spanStart) * scale);
-    const u1 = Math.min(lengthM, (o.end - spanStart) * scale);
+    const u0 = Math.max(0, Math.min(frame.along(o.start), frame.along(o.end)));
+    const u1 = Math.min(lengthM, Math.max(frame.along(o.start), frame.along(o.end)));
     if (o.kind === 'window') {
       openings.push({
         kind: 'window',
@@ -398,7 +397,7 @@ export function buildWallElevation(project: Project, variant: Variant, roomId: s
     if (it.roomId !== roomId) continue;
     const p = projectPt([it.x, it.z]);
     if (p.distM <= .55 && p.uM >= -.05 && p.uM <= lengthM + .05) {
-      const heightM = it.type === 'ac' ? Math.min(project.ceilingHeight - .25, 2.45) : it.type === 'radiator' ? .45 : it.type === 'manifold' ? 1.1 : .5;
+      const heightM = engineeringHeight(it, project.ceilingHeight);
       engineering.push({
         id: it.id,
         type: it.type,

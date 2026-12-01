@@ -134,25 +134,74 @@ export function sceneLighting(project: Project, variant: Variant, quality: 'bala
     return changedShadow;
   };
   updateFocus(selectedRoom);
-  // Approximate diffuse daylight at apertures, rather than hidden lamps at room centres.
+  // Approximate diffuse daylight from actual edited window apertures with subtle room-finish bounce tint.
   if (day) {
-    let fills = 0;
-    for (const wall of project.walls) for (const opening of wall.openings ?? []) {
-      if (opening.kind !== 'window' || fills >= MAX_WINDOW_FILL_LIGHTS || project.ceilingHeight <= openingHeights.windowSill) continue;
+    const windowCandidates: {
+      roomId: string;
+      x: number;
+      y: number;
+      z: number;
+      apertureArea: number;
+      priority: number;
+      tint: THREE.Color;
+    }[] = [];
+    for (const wall of project.walls) {
       const length = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1]);
       if (!length) continue;
       const ux = (wall.b[0] - wall.a[0]) / length, uz = (wall.b[1] - wall.a[1]) / length;
-      const middle = (opening.start + opening.end) / 2;
-      const x = wall.a[0] + ux * middle, z = wall.a[1] + uz * middle;
-      const offset = .24 / project.scale;
-      const candidates = [[x - uz * offset, z + ux * offset], [x + uz * offset, z - ux * offset]] as [number, number][];
-      const point = candidates.find(candidate => project.rooms.some(room => wall.rooms.includes(room.id) && inside(candidate, room.polygon)));
-      if (!point) continue;
-      const fill = new THREE.PointLight('#e1edff', 2.8 * variant.lighting.intensity, 4, 2);
+      for (const opening of wall.openings ?? []) {
+        if (opening.kind !== 'window') continue;
+        const sill = opening.sillHeight ?? openingHeights.windowSill;
+        const head = Math.min(project.ceilingHeight, opening.headHeight ?? openingHeights.windowHead);
+        if (head <= sill + .05) continue;
+        const middle = (opening.start + opening.end) / 2;
+        const x = wall.a[0] + ux * middle, z = wall.a[1] + uz * middle;
+        const offset = .24 / project.scale;
+        const candidates = [[x - uz * offset, z + ux * offset], [x + uz * offset, z - ux * offset]] as [number, number][];
+        const matches: { roomId: string; pt: [number, number] }[] = [];
+        for (const candidate of candidates) {
+          const room = project.rooms.find(r => wall.rooms.includes(r.id) && inside(candidate, r.polygon));
+          if (room) matches.push({ roomId: room.id, pt: candidate });
+        }
+        const chosen = matches.find(m => m.roomId !== 'balcony') ?? matches[0];
+        if (!chosen) continue;
+        const matchedRoomId = chosen.roomId;
+        const matchedPt = chosen.pt;
+        const widthM = Math.max(.3, (opening.end - opening.start) * project.scale);
+        const apertureArea = widthM * (head - sill);
+        const floorMat = project.materials.find(m => m.id === variant.finishes[matchedRoomId!]?.floor);
+        const tint = new THREE.Color('#e1edff');
+        if (floorMat?.color) tint.lerp(new THREE.Color(floorMat.color), .12);
+        windowCandidates.push({
+          roomId: matchedRoomId,
+          x: matchedPt[0] * project.scale,
+          y: (sill + head) / 2,
+          z: matchedPt[1] * project.scale,
+          apertureArea,
+          priority: matchedRoomId === selectedRoom ? 0 : 1,
+          tint,
+        });
+      }
+    }
+    windowCandidates.sort((a, b) => a.priority - b.priority || b.apertureArea - a.apertureArea);
+    for (const cand of windowCandidates.slice(0, MAX_WINDOW_FILL_LIGHTS)) {
+      const areaScale = Math.max(.65, Math.min(1.45, cand.apertureArea / 2.2));
+      const fill = new THREE.PointLight(cand.tint, 2.8 * areaScale * variant.lighting.intensity, 4.2 + areaScale * .6, 2);
       fill.name = 'approximate-window-daylight';
-      fill.position.set(point[0] * project.scale, (openingHeights.windowSill + Math.min(project.ceilingHeight, openingHeights.windowHead)) / 2, point[1] * project.scale);
-      group.add(fill); fills++;
+      fill.position.set(cand.x, cand.y, cand.z);
+      fill.userData.roomId = cand.roomId;
+      fill.userData.apertureArea = cand.apertureArea;
+      group.add(fill);
     }
   }
   return Object.assign(group, { updateFocus });
+}
+
+/** Three checks both the renderer and each light when shadow autoUpdate is disabled. */
+export function invalidateCasterShadows(lighting: THREE.Group | null, shadowMap: { needsUpdate: boolean }) {
+  lighting?.traverse(o => {
+    if ((o instanceof THREE.DirectionalLight || o instanceof THREE.SpotLight || o instanceof THREE.PointLight) && o.castShadow)
+      o.shadow.needsUpdate = true;
+  });
+  shadowMap.needsUpdate = true;
 }

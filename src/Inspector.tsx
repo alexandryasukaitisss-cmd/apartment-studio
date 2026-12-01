@@ -31,21 +31,24 @@ export default function Inspector({ project, variant, roomId, furnitureId, mutat
   const upload = useRef<HTMLInputElement>(null);
   const glbUpload = useRef<HTMLInputElement>(null);
   const room = project.rooms.find(r => r.id === roomId)!;
-  const wallsOfRoom = roomWalls(project, roomId);
+  const wallsOfRoom = useMemo(() => roomWalls(project, roomId), [project, roomId]);
   const effectiveAccentWall = surface === 'walls' && accentWallIndex !== null && wallsOfRoom.some(w => w.index === accentWallIndex) ? accentWallIndex : null;
   const currentMaterialId = effectiveAccentWall !== null
     ? wallMaterialId(variant, effectiveAccentWall, roomId)
     : variant.finishes[roomId][surface];
   const material = project.materials.find(m => m.id === currentMaterialId) ?? project.materials.find(m => m.id === variant.finishes[roomId][surface])!;
   const hasWallOverride = effectiveAccentWall !== null && Boolean(variant.wallOverrides?.[wallOverrideKey(effectiveAccentWall, roomId)]);
-  const doorBlocks = doorwayObstructions(project, variant.furniture).filter(b => b.roomId === roomId);
-  const swingBlocks = doorSwingConflicts(project, variant.furniture).filter(c => c.roomId === roomId);
-  const conflicts = furnitureOverlaps(project, variant.furniture).filter(o => o.a.roomId === roomId || o.b.roomId === roomId);
-  const passages = passageWarnings(project, variant.furniture).filter(w => w.roomId === roomId);
-  const lamps = lampBudget(project, variant);
+  // Camera telemetry and pointer previews do not change the committed layout.
+  const { doorBlocks, swingBlocks, conflicts, passages } = useMemo(() => ({
+    doorBlocks: doorwayObstructions(project, variant.furniture).filter(b => b.roomId === roomId),
+    swingBlocks: doorSwingConflicts(project, variant.furniture).filter(c => c.roomId === roomId),
+    conflicts: furnitureOverlaps(project, variant.furniture).filter(o => o.a.roomId === roomId || o.b.roomId === roomId),
+    passages: passageWarnings(project, variant.furniture).filter(w => w.roomId === roomId),
+  }), [project, variant.furniture, roomId]);
+  const lamps = useMemo(() => lampBudget(project, variant), [project, variant]);
   const roomLampCount = variant.electrical.points.filter(point => point.roomId === roomId && point.type === 'light').length;
   const selected = variant.furniture.find(f => f.id === furnitureId);
-  const selectedClearances = selected ? furnitureRoomClearances(project, selected) : null;
+  const selectedClearances = useMemo(() => selected ? furnitureRoomClearances(project, selected) : null, [project, selected]);
   const auditCounts = useMemo(() => runLayoutAudit(project, variant).counts, [project, variant]);
   const auditAlertTotal = auditCounts.error + auditCounts.warn;
   useEffect(() => {

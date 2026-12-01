@@ -265,6 +265,7 @@ h2 {
   background:#ad5e47
 }
 .canvas-region {
+  container-type:inline-size;
   position:relative;
   min-width:0;
   min-height:0;
@@ -378,7 +379,7 @@ h2 {
 .full-plan {
   height:100%;
   width:100%;
-  max-width:640px;
+  min-height:0;
   touch-action:none
 }
 .plan g.draggable-furniture {
@@ -448,15 +449,15 @@ h2 {
   cursor:pointer
 }
 .plan-label text {
-  font-size:.225px;
+  font-size:12px;
   font-weight:650;
   fill:#3c453b;
   paint-order:stroke;
   stroke:#f1eddf;
-  stroke-width:.06px
+  stroke-width:2px
 }
 .plan-label text.area-label {
-  font-size:.19px;
+  font-size:10px;
   font-weight:500
 }
 .dimension-label {
@@ -1329,7 +1330,7 @@ h2 {
 .split-stage {
   height:100%;
   display:grid;
-  grid-template-columns:minmax(260px, 44%) minmax(300px, 56%);
+  grid-template-columns:minmax(0,44fr) minmax(0,56fr);
   gap:0;
 }
 .split-pane {
@@ -1344,12 +1345,12 @@ h2 {
   display:flex;
   align-items:center;
   justify-content:center;
-  padding:64px 16px 82px;
+  padding:96px 14px 72px;
 }
 .split-scene {
   height:100%;
 }
-@media (max-width: 1000px) {
+@container (max-width: 640px) {
   .split-stage {
     grid-template-columns:1fr;
     grid-template-rows:45% 55%;
@@ -2504,6 +2505,13 @@ h2 {
   min-height:26px;
   border-radius:4px;
 }
+.viewpoint-tools .fit-view:hover:not(.active-tool) {
+  background:#ece8de;
+}
+.viewpoint-tools .fit-view.active-tool {
+  background:var(--accent);
+  color:#fff;
+}
 
 /* Stage visibility banner & active 2D layer legend */
 .stage-banner {
@@ -2600,12 +2608,12 @@ h2 {
 
 /* Selected room live dimensions on 2D plan */
 .plan-label text.room-dims-label {
-  font-size:.16px;
+  font-size:10px;
   font-weight:600;
   fill:#224b3b;
   paint-order:stroke;
   stroke:#f4f0e4;
-  stroke-width:.05px;
+  stroke-width:2px;
 }
 
 /* Quiet bottom status & lighting strip */
@@ -2835,9 +2843,24 @@ h2 {
   max-width:196px;
   font-size:11.5px;
 }
-.split-plan {
-  padding:96px 14px 72px;
+.plan-instrument {
+  width:100%; height:100%; min-width:0; min-height:0;
+  display:flex; flex-direction:column; align-items:stretch; gap:4px;
 }
+.plan-instrument > svg { flex:1 1 0; height:0; cursor:grab; }
+.plan-instrument > svg.is-panning, .plan-instrument > svg.is-panning * { cursor:grabbing; }
+.plan-nav {
+  align-self:center; display:flex; align-items:center;
+  flex:none; border:1px solid var(--line); border-radius:4px; background:var(--surface);
+}
+.plan-nav button {
+  min-width:30px; height:30px; padding:0 6px; background:transparent;
+  border:0; border-radius:0; font-size:11px; font-variant-numeric:tabular-nums;
+}
+.plan-nav button + button { border-left:1px solid var(--line); }
+.plan-nav button:hover:not(:disabled) { background:#edf2eb; }
+.plan-nav button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.plan-nav button:disabled { opacity:.45; }
 .agent-quick-chips {
   display:grid;
   grid-template-columns:1fr 1fr;
@@ -2926,4 +2949,106 @@ h2 {
     animation-iteration-count:1 !important;
     transition-duration:.01ms !important;
   }
+}
+
+/* Live drafting annotation, outside the document's selection/picking surface. */
+.drag-guide { --guide-ink:#235b49; }
+.drag-guide.is-blocked { --guide-ink:#923d2c; }
+.drag-guide line { stroke:var(--guide-ink); stroke-width:1; stroke-dasharray:4 3; }
+.drag-guide rect { fill:#fffdf7; stroke:var(--guide-ink); stroke-width:1; }
+.drag-guide text { fill:var(--guide-ink); font:600 11px var(--font-mono, monospace); font-variant-numeric:tabular-nums; }
+
+.compact-tabs button { white-space:nowrap; padding:9px 12px; }
+.compare-bitmap { display:block; width:100%; height:100%; pointer-events:none; }
+.dialog label.compare-difference-toggle { display:inline-flex; flex-direction:row; align-items:center; gap:7px; margin:2px 0 8px; font-size:12px; color:var(--ink); cursor:pointer; width:fit-content; }
+.dialog label.compare-difference-toggle input { display:inline-block; width:auto; margin:0; accent-color:var(--accent); }
+.compare-difference-toggle span, .compare-slider-bar { font-variant-numeric:tabular-nums; }
+.compare-divider { width:32px; margin-left:-16px; pointer-events:auto; background:none; box-shadow:none; cursor:ew-resize; touch-action:none; }
+.compare-divider::before { content:""; position:absolute; inset:0 auto 0 15px; width:2px; background:white; box-shadow:0 0 4px #17251ccc; }
+.compare-divider span { position:relative; }
+.compare-divider:focus-visible span { outline:3px solid #e6aa40; outline-offset:2px; }
+.compare-badge { pointer-events:none; }
+
+/* The diagram keeps physical dimensions; controls remain screen-sized. */
+.elevation-item { cursor: grab; touch-action: none; }
+.elevation-item:active { cursor: grabbing; }
+.elevation-item[aria-pressed="true"] > rect:first-of-type,
+.elevation-item[aria-pressed="true"] > circle:first-of-type {
+  stroke: var(--accent); stroke-width: 3px; vector-effect: non-scaling-stroke;
+}
+.elevation-item:focus-visible { outline: 2px solid var(--accent); }
+.elevation-svg text, .elevation-editor input { font-variant-numeric: tabular-nums; }
+.elevation-editor { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; padding-top: .55rem; }
+.elevation-editor strong { align-self: center; }
+.elevation-editor label { display: grid; gap: .2rem; font-size: .75rem; }
+.elevation-editor input { width: 7rem; }
+
+/* Wave 3: Decision-driven renovation story tour bar */
+.tour-story-bar {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:10px;
+  max-width:min(760px, 100%);
+  padding:7px 10px;
+  background:#fbfaf5f2;
+  backdrop-filter:blur(8px);
+  -webkit-backdrop-filter:blur(8px);
+  border:1px solid #c9c3b5;
+  border-left:3px solid var(--accent);
+  border-radius:6px;
+  box-shadow:0 2px 8px #1c211e12;
+}
+.tour-story-copy {
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  min-width:0;
+  flex:1;
+}
+.tour-step-pill {
+  font-family:var(--font-mono);
+  font-variant-numeric:tabular-nums;
+  font-size:10.5px;
+  font-weight:700;
+  color:var(--accent);
+  background:var(--accent-soft);
+  padding:2px 6px;
+  border-radius:4px;
+  white-space:nowrap;
+}
+.tour-story-copy strong {
+  display:block;
+  font-size:12px;
+  color:var(--ink);
+  line-height:1.3;
+}
+.tour-story-copy > div > span {
+  display:block;
+  font-size:11px;
+  color:var(--ink-secondary);
+  line-height:1.35;
+  margin-top:1px;
+}
+.tour-story-actions {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  flex-wrap:wrap;
+}
+.tour-story-actions button {
+  min-height:26px;
+  padding:4px 8px;
+  font-size:11px;
+  font-weight:500;
+  border:1px solid #d1ccc0;
+  border-radius:4px;
+  background:#fffef9;
+  color:var(--ink);
+  white-space:nowrap;
+}
+.tour-story-actions button:hover {
+  background:#eaeef0;
+  border-color:#b2beb7;
 }

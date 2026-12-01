@@ -1,22 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { type Material, type Project, type RenovationStage, type Variant, canWalk, solidSpans, inside, furnitureOverlaps, doorwayObstructions, wallMaterialId } from './model';
-import { surfaceMaterial } from './textures';
+import { type Project, type RenovationStage, type Variant, canWalk, inside, furnitureOverlaps, doorwayObstructions } from './model';
+import { buildSceneShell } from './sceneShell';
+import { applyWallCutaway, computeCutawayWalls, type CutawayStyle } from './wallCutaway';
+import { type CompareDifferences, differenceMarks, drawRegisteredPair, disposeCompareLayer } from './registeredCompare';
 import { demandRenderer, disposeObjects, renderDiagnostics, scenePixelRatio, surfaceRenderer } from './sceneRendering';
 import { sceneVisibility } from './sceneVisibility';
-import { furnitureMesh } from './furniture';
-import { wallFaceSpans } from './wallSides';
-import { openingHeights } from './openingHeights';
-import { windowAssembly, windowInteriorSide, shadowEnclosure, includeEnclosureInShadows } from './windowAssembly';
-import { sceneLighting, lampBudget } from './sceneLighting';
+import { retainedFurniture } from './retainedFurniture';
+import { includeEnclosureInShadows } from './windowAssembly';
+import { sceneLighting, lampBudget, invalidateCasterShadows } from './sceneLighting';
+import { captureOrbitTarget, restoreOverview } from './overviewPose';
 import { frameApartment } from './cameraFraming';
-import { roomWalkView, OVERVIEW_FOV, WALK_FOV } from './walkCamera';
+import { horizontalFov, standUpDestination, roomWalkView, OVERVIEW_FOV, WALK_FOV } from './walkCamera';
 import { hasPointerDragged, surfaceClickAction, visibleSurfacePick, sceneContextTarget, type Surface, type SceneContextTarget } from './surfacePicking';
 import { doorSwingConflicts } from './roomMeasures';
-import { buildDoorAssemblies, buildElectricalAndEngineering3D, buildLifeZones3D, buildSkirtingBoards, buildWindowCurtains } from './sceneArchitecture';
-import { attachCustomGlbToFurnitureGroup } from './customModels';
+import { buildElectricalAndEngineering3D, syncLifeZones3D } from './sceneArchitecture';
 import type { CameraPose } from './viewpoints';
 
 export type { SceneContextTarget } from './surfacePicking';
@@ -28,20 +28,15 @@ export interface CameraCommand {
   target?: [number, number, number];
   yaw?: number;
   pitch?: number;
+  seated?: boolean;
+  animate?: boolean;
 }
-
-const SHELL_FLOOR: Material = { id: '__shell_floor', name: 'Бетон', color: '#b5b4ac', pattern: 'stone', width: 1.2, height: 1.2, rotation: 0, roughness: .94 };
-const SHELL_WALL: Material = { id: '__shell_wall', name: 'Бетон', color: '#c8c6bd', pattern: 'stone', width: 1.4, height: 1.4, rotation: 0, roughness: .96 };
-const SHELL_CEIL: Material = { id: '__shell_ceil', name: 'Плита', color: '#bfbeb6', pattern: 'plain', width: 1, height: 1, rotation: 0, roughness: .98 };
-const ROUGH_FLOOR: Material = { id: '__rough_floor', name: 'Стяжка', color: '#c3c1b8', pattern: 'stone', width: 1.2, height: 1.2, rotation: 0, roughness: .92 };
-const ROUGH_WALL: Material = { id: '__rough_wall', name: 'Штукатурка', color: '#dedbd2', pattern: 'plain', width: 1, height: 1, rotation: 0, roughness: .95 };
-const ROUGH_CEIL: Material = { id: '__rough_ceil', name: 'Потолок', color: '#e6e4dd', pattern: 'plain', width: 1, height: 1, rotation: 0, roughness: .96 };
 
 export default function Scene({
   project, variant, mode, selectedRoom, selectedFurniture, onSelect, onFurniture, onSurface, onContext,
   quality = 'balanced', onDragStart, onDrag, onDragEnd, onDragCancel,
-  stage = 'furnished', showElectrical3D = false, showLifeZones = false, walkEyeHeight,
-  cameraCommand, onCameraPose, externalCamera, interactive = true,
+  stage = 'furnished', cutawayStyle = 'smart', showElectrical3D = false, showLifeZones = false, walkEyeHeight,
+  comparison, cameraCommand, onCameraPose, externalCamera, interactive = true, interactionActive = false,
 }: {
   project: Project; variant: Variant; mode: '3d' | 'walk'; selectedRoom: string; selectedFurniture: string | null;
   onSelect: (id: string) => void; onFurniture: (id: string) => void;
@@ -53,23 +48,41 @@ export default function Scene({
   onDragEnd?: (id: string, x: number, z: number, electrical?: boolean, snap?: boolean) => void;
   onDragCancel?: () => void;
   stage?: RenovationStage;
+  cutawayStyle?: CutawayStyle;
   showElectrical3D?: boolean;
   showLifeZones?: boolean;
   walkEyeHeight?: number;
   cameraCommand?: CameraCommand | null;
   onCameraPose?: (pose: CameraPose) => void;
   externalCamera?: CameraPose | null;
-  interactive?: boolean;
+  comparison?: { variant: Variant; bitmap: { current: HTMLCanvasElement | null }; diff?: CompareDifferences };
+  interactive?: boolean; interactionActive?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const runtime = useRef<{
     camera: THREE.PerspectiveCamera; controls: OrbitControls; scene: THREE.Scene; renderer: THREE.WebGLRenderer;
-    root: THREE.Group; furnitureGroup: THREE.Group; helperGroup: THREE.Group; walk: boolean; keys: Set<string>;
+    root: THREE.Group; architecture: THREE.Group; services: THREE.Group; ring: THREE.Group; zones: THREE.Group;
+    furniture: ReturnType<typeof retainedFurniture>; helperGroup: THREE.Group; walk: boolean; keys: Set<string>;
     yaw: number; pitch: number; lastRoom: string; lastWalkLayout: string;
     lighting: ReturnType<typeof sceneLighting> | null; lightingRoom: string;
-    fit: () => void; setQuality: (value: 'balanced' | 'high') => void; syncProjection: () => void;
+    paired: { draw: (frame: () => void) => void; syncCutaway?: (cutWalls: Set<number>) => void; dispose: () => void } | null;
+    syncInput: () => void; fit: () => void; setQuality: (value: 'balanced' | 'high') => void; syncProjection: () => void;
     invalidate: () => void; isVisible: () => boolean; emitPose: (force?: boolean) => void;
   } | null>(null);
+  const standOnMove = useRef<string | null>(null);
+  const risingTo = useRef<number | null>(null);
+  const flight = useRef<{
+    fromPos: [number, number, number];
+    toPos: [number, number, number];
+    fromYaw: number;
+    toYaw: number;
+    fromPitch: number;
+    toPitch: number;
+    elapsed: number;
+    duration: number;
+  } | null>(null);
+  const overviewFramed = useRef(false);
+  const previousOverview = useRef<{ eye: THREE.Vector3; target: THREE.Vector3; layout: string } | null>(null);
   const callbacks = useRef({ onSelect, onFurniture, onSurface, onContext, onDragStart, onDrag, onDragEnd, onDragCancel, onCameraPose });
   callbacks.current = { onSelect, onFurniture, onSurface, onContext, onDragStart, onDrag, onDragEnd, onDragCancel, onCameraPose };
   const projectRef = useRef(project);
@@ -78,6 +91,12 @@ export default function Scene({
   variantRef.current = variant;
   const stageRef = useRef(stage);
   stageRef.current = stage;
+  const cutawayStyleRef = useRef(cutawayStyle);
+  cutawayStyleRef.current = cutawayStyle;
+  const selectedRoomRef = useRef(selectedRoom);
+  selectedRoomRef.current = selectedRoom;
+  const interactionRef = useRef(interactionActive);
+  interactionRef.current = interactionActive;
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
   const selectedFurnitureRef = useRef(selectedFurniture);
@@ -85,7 +104,7 @@ export default function Scene({
   const walkEyeHeightRef = useRef(walkEyeHeight);
   walkEyeHeightRef.current = walkEyeHeight;
   const [failure, setFailure] = useState(false);
-  const geometrySignature = JSON.stringify(project.rooms);
+  const geometrySignature = useMemo(() => JSON.stringify(project.rooms), [project.rooms]);
 
   useEffect(() => {
     if (!host.current) return;
@@ -132,8 +151,16 @@ export default function Scene({
     const root = new THREE.Group();
     const furnitureGroup = new THREE.Group();
     const helperGroup = new THREE.Group();
-    scene.add(root);
-    scene.add(helperGroup);
+    const architecture = new THREE.Group(), services = new THREE.Group();
+    const ring = new THREE.Group(), zones = new THREE.Group();
+    // Only physical objects participate in surface picking. Box helpers are in world metres.
+    root.add(architecture, services, furnitureGroup);
+    scene.add(root, ring, zones, helperGroup);
+    const base = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#efede7', roughness: 1 }));
+    base.rotation.x = -Math.PI / 2;
+    base.position.y = -.12;
+    base.receiveShadow = true;
+    scene.add(base);
 
     let post: ReturnType<typeof surfaceRenderer> | null = null;
     let activeQuality = quality, renderCount = 0;
@@ -143,8 +170,13 @@ export default function Scene({
     const invalidate = () => loop?.invalidate();
     let lastPoseSent = 0;
 
-    controls.addEventListener('change', invalidate);
-    controls.addEventListener('end', invalidate);
+    let orbitGesture = false, poseDirty = false;
+    const orbitStart = () => { orbitGesture = true; };
+    const orbitEnd = () => { orbitGesture = false; invalidate(); };
+    const orbitChange = () => { poseDirty = true; invalidate(); };
+    controls.addEventListener('start', orbitStart);
+    controls.addEventListener('change', orbitChange);
+    controls.addEventListener('end', orbitEnd);
     renderDiagnostics(renderer, activeQuality, renderCount);
 
     const setQuality = (value: 'balanced' | 'high') => {
@@ -186,17 +218,32 @@ export default function Scene({
       }
       const room = p.rooms.find(r => inside([px, pz], r.polygon));
       callbacks.current.onCameraPose({
-        x: px, z: pz, y: camera.position.y, yaw, pitch,
+        x: px, z: pz, y: camera.position.y, yaw, pitch, hFov: horizontalFov(camera.fov, camera.aspect),
         mode: rt.walk ? 'walk' : '3d',
+        target: rt.walk ? undefined : captureOrbitTarget(controls.target, p.scale),
         roomId: room?.id,
       });
     };
 
+    const furniture = retainedFurniture(furnitureGroup, () => {
+      const current = runtime.current;
+      if (!current) return;
+      for (const helper of helperGroup.children) (helper as THREE.BoxHelper).update();
+      invalidateCasterShadows(current.lighting, renderer.shadowMap);
+      invalidate();
+    });
     const rt = {
-      camera, controls, scene, renderer, root, furnitureGroup, helperGroup, walk: false,
+      paired: null as { draw: (frame: () => void) => void; syncCutaway?: (cutWalls: Set<number>) => void; dispose: () => void } | null,
+      camera, controls, scene, renderer, root, architecture, services, ring, zones, furniture, helperGroup, walk: false,
       keys: new Set<string>(), yaw: 0, pitch: 0, lastRoom: '', lastWalkLayout: '', lighting: null as ReturnType<typeof sceneLighting> | null, lightingRoom: '',
+      syncInput: () => {
+        if (!interactiveRef.current) { rt.keys.clear(); cancelPointer(); cancelHover(); orbitGesture = false; }
+        controls.enabled = interactiveRef.current && !rt.walk && isVisible();
+        invalidate();
+      },
       setQuality, invalidate, isVisible, emitPose, syncProjection: () => post?.syncProjection(),
       fit: () => {
+        overviewFramed.current = true;
         const target = frameApartment(camera, projectRef.current);
         controls.target.copy(target);
         controls.maxDistance = Math.max(42, camera.position.distanceTo(target) * 2);
@@ -207,7 +254,7 @@ export default function Scene({
     };
     runtime.current = rt;
 
-    const resize = new ResizeObserver(() => {
+    const resizeViewport = () => {
       const el = host.current;
       if (!el || !el.clientWidth || !el.clientHeight) return;
       renderer.setSize(el.clientWidth, el.clientHeight);
@@ -215,13 +262,18 @@ export default function Scene({
       camera.updateProjectionMatrix();
       post?.resize(el.clientWidth, el.clientHeight);
       post?.syncProjection();
+      emitPose(true); // The horizontal cone changes even for a stationary camera.
       invalidate();
-      if (!rt.walk && interactiveRef.current) rt.fit();
-    });
+    };
+    resizeViewport(); // Frame once against the actual host, not the initial square projection.
+    const resize = new ResizeObserver(resizeViewport);
     resize.observe(host.current);
 
     const down = (e: KeyboardEvent) => {
       if (!isVisible() || !interactiveRef.current) return;
+      if (e.key === 'Escape' && pointer?.furnitureDrag) {
+        e.preventDefault(); cancelPointer(); invalidate(); return;
+      }
       if ((e.target as HTMLElement)?.matches('input,select,textarea')) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd', 'W', 'A', 'S', 'D'].includes(e.key) && rt.walk) {
         e.preventDefault();
@@ -240,12 +292,12 @@ export default function Scene({
     const setRay = (e: PointerEvent) => {
       const r = renderer.domElement.getBoundingClientRect();
       camera.updateMatrixWorld();
-      root.updateMatrixWorld(true);
       ray.near = camera.near;
       ray.far = camera.far;
       ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), camera);
     };
-    const pick = (e: PointerEvent) => {
+    const pick = (e: PointerEvent, fresh = true) => {
+      if (fresh) root.updateWorldMatrix(true, true);
       setRay(e);
       return visibleSurfacePick(ray.intersectObjects(root.children, true));
     };
@@ -260,8 +312,21 @@ export default function Scene({
     type FurnitureDragState = { id: string; roomId: string; planeY: number; offsetX: number; offsetZ: number; lastX: number; lastZ: number; started: boolean };
     let pointer: { id: number; button: number; x: number; y: number; startX: number; startY: number; dragged: boolean; furnitureDrag?: FurnitureDragState } | null = null;
 
+    let hoverFrame: number | null = null, hoverEvent: PointerEvent | null = null;
+    const cancelHover = () => {
+      if (hoverFrame !== null) cancelAnimationFrame(hoverFrame);
+      hoverFrame = null; hoverEvent = null;
+    };
+    const flushHover = () => {
+      hoverFrame = null;
+      if (!hoverEvent || pointer || !interactiveRef.current || !isVisible()) return;
+      const hit = pick(hoverEvent, false); // Use the last rendered matrices for advisory hover.
+      renderer.domElement.style.cursor = hit?.furnitureId && !rt.walk && hit.furnitureId === selectedFurnitureRef.current ? 'grab' : hit ? 'pointer' : idleCursor();
+      hoverEvent = null;
+    };
     const pdown = (e: PointerEvent) => {
       if (!isVisible() || !interactiveRef.current || (e.button !== 0 && e.button !== 2) || pointer) return;
+      cancelHover();
       let furnitureDrag: FurnitureDragState | undefined;
       if (e.button === 0 && !rt.walk && callbacks.current.onDrag && callbacks.current.onDragEnd && stageRef.current === 'furnished') {
         const hit = pick(e);
@@ -281,8 +346,8 @@ export default function Scene({
     const pmove = (e: PointerEvent) => {
       if (!isVisible() || !interactiveRef.current) return;
       if (!pointer) {
-        const hit = pick(e);
-        renderer.domElement.style.cursor = hit?.furnitureId && !rt.walk && hit.furnitureId === selectedFurnitureRef.current ? 'grab' : hit ? 'pointer' : idleCursor();
+        hoverEvent = e;
+        if (hoverFrame === null) hoverFrame = requestAnimationFrame(flushHover);
         return;
       }
       if (e.pointerId !== pointer.id) return;
@@ -316,7 +381,8 @@ export default function Scene({
       const fDrag = pointer.furnitureDrag;
       rt.controls.enabled = !rt.walk && isVisible() && interactiveRef.current;
       if (fDrag?.started) {
-        callbacks.current.onDragEnd?.(fDrag.id, fDrag.lastX, fDrag.lastZ, false, !e.altKey);
+        const pt = floorPoint(e, fDrag.planeY);
+        callbacks.current.onDragEnd?.(fDrag.id, pt ? pt[0] + fDrag.offsetX : fDrag.lastX, pt ? pt[1] + fDrag.offsetZ : fDrag.lastZ, false, !e.altKey);
       } else {
         const action = surfaceClickAction(pointer.button, { x: pointer.startX, y: pointer.startY }, { x: e.clientX, y: e.clientY }, pointer.dragged);
         if (action) {
@@ -349,12 +415,13 @@ export default function Scene({
       if (id !== undefined && renderer.domElement.hasPointerCapture(id)) renderer.domElement.releasePointerCapture(id);
       renderer.domElement.style.cursor = idleCursor();
     };
-    renderer.domElement.addEventListener('pointerdown', pdown);
+    // Claim a selected object before OrbitControls starts an orbit for the same pointer.
+    renderer.domElement.addEventListener('pointerdown', pdown, true);
     renderer.domElement.addEventListener('pointermove', pmove);
     renderer.domElement.addEventListener('pointerup', pup);
     renderer.domElement.addEventListener('pointercancel', cancelPointer);
     renderer.domElement.addEventListener('lostpointercapture', cancelPointer);
-    const leavePointer = () => { if (!pointer) renderer.domElement.style.cursor = idleCursor(); };
+    const leavePointer = () => { cancelHover(); if (!pointer) renderer.domElement.style.cursor = idleCursor(); };
     renderer.domElement.addEventListener('pointerleave', leavePointer);
     const contextMenu = (e: MouseEvent) => e.preventDefault();
     renderer.domElement.addEventListener('contextmenu', contextMenu);
@@ -381,13 +448,38 @@ export default function Scene({
     const previousPosition = new THREE.Vector3();
     const previousRotation = new THREE.Quaternion();
     const renderSize = new THREE.Vector2();
+    const activeGesture = () => interactiveRef.current && (interactionRef.current || orbitGesture || !!pointer?.dragged || rt.keys.size > 0 || !!flight.current);
     loop = demandRenderer(dt => {
       previousPosition.copy(camera.position);
       previousRotation.copy(camera.quaternion);
       let moving = false;
       if (rt.walk) {
-        camera.rotation.order = 'YXZ';
-        camera.rotation.set(rt.pitch, rt.yaw, 0);
+        if (flight.current && (rt.keys.size > 0 || pointer?.dragged)) {
+          flight.current = null;
+        }
+        if (flight.current) {
+          const fl = flight.current;
+          fl.elapsed += dt;
+          const t = Math.min(1, fl.elapsed / fl.duration);
+          const e = 1 - Math.pow(1 - t, 3);
+          camera.position.set(
+            fl.fromPos[0] + (fl.toPos[0] - fl.fromPos[0]) * e,
+            fl.fromPos[1] + (fl.toPos[1] - fl.fromPos[1]) * e,
+            fl.fromPos[2] + (fl.toPos[2] - fl.fromPos[2]) * e,
+          );
+          let dyaw = fl.toYaw - fl.fromYaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          rt.yaw = fl.fromYaw + dyaw * e;
+          rt.pitch = fl.fromPitch + (fl.toPitch - fl.fromPitch) * e;
+          camera.rotation.order = 'YXZ';
+          camera.rotation.set(rt.pitch, rt.yaw, 0);
+          if (t >= 1) flight.current = null;
+          else moving = true;
+        } else {
+          camera.rotation.order = 'YXZ';
+          camera.rotation.set(rt.pitch, rt.yaw, 0);
+        }
         let dx = 0, dz = 0;
         if (rt.keys.has('w') || rt.keys.has('arrowup')) dz -= 1;
         if (rt.keys.has('s') || rt.keys.has('arrowdown')) dz += 1;
@@ -400,15 +492,46 @@ export default function Scene({
         const p = projectRef.current;
         const scale = p.scale;
         const activeFurniture = stageRef.current === 'furnished' ? variantRef.current.furniture : [];
-        if (canWalk([(camera.position.x + px) / scale, camera.position.z / scale], p, activeFurniture))
+        if ((dx || dz) && standOnMove.current) {
+          const landing = standUpDestination(p, activeFurniture, standOnMove.current,
+            [camera.position.x / scale, camera.position.z / scale], [px, pz], walkEyeHeightRef.current ?? 1.74);
+          standOnMove.current = null;
+          if (landing) {
+            camera.position.x = landing.point[0] * scale;
+            camera.position.z = landing.point[1] * scale;
+            risingTo.current = landing.eye;
+          }
+        }
+        if (risingTo.current !== null) {
+          const dy = risingTo.current - camera.position.y;
+          if (Math.abs(dy) < .005) { camera.position.y = risingTo.current; risingTo.current = null; }
+          else camera.position.y += dy * (1 - Math.exp(-14 * dt));
+        }
+        if (px !== 0 && canWalk([(camera.position.x + px) / scale, camera.position.z / scale], p, activeFurniture))
           camera.position.x += px;
-        if (canWalk([camera.position.x / scale, (camera.position.z + pz) / scale], p, activeFurniture))
+        if (pz !== 0 && canWalk([camera.position.x / scale, (camera.position.z + pz) / scale], p, activeFurniture))
           camera.position.z += pz;
       } else if (interactiveRef.current) {
         moving = controls.update();
       }
+      if (!rt.walk) {
+        const p = projectRef.current;
+        const focusItem = selectedFurnitureRef.current
+          ? variantRef.current.furniture.find(f => f.id === selectedFurnitureRef.current)
+          : null;
+        const cutWalls = computeCutawayWalls(
+          p,
+          [camera.position.x / p.scale, camera.position.z / p.scale],
+          selectedRoomRef.current,
+          focusItem ? [focusItem.x, focusItem.z] : null,
+          cutawayStyleRef.current,
+        );
+        applyWallCutaway(rt.architecture, cutWalls);
+        rt.paired?.syncCutaway?.(cutWalls);
+      }
       moving = moving || !previousPosition.equals(camera.position) || !previousRotation.equals(camera.quaternion);
-      if (moving) emitPose();
+      if (moving) { poseDirty = true; emitPose(); }
+      else if (poseDirty) { poseDirty = false; emitPose(true); }
       if (rt.walk && moving) {
         const p = projectRef.current;
         const room = p.rooms.find(candidate => inside([camera.position.x / p.scale, camera.position.z / p.scale], candidate.polygon));
@@ -418,31 +541,28 @@ export default function Scene({
           if (rt.lighting?.updateFocus(room.id, camera.position)) renderer.shadowMap.needsUpdate = true;
         }
       }
-      const pixelRatio = scenePixelRatio(window.devicePixelRatio, activeQuality, moving);
+      const pixelRatio = scenePixelRatio(window.devicePixelRatio, activeQuality, moving || activeGesture());
       if (renderer.getPixelRatio() !== pixelRatio) {
         renderer.setPixelRatio(pixelRatio);
         renderer.getSize(renderSize);
         post?.resize(renderSize.x, renderSize.y);
       }
-      if (post) {
-        try { post.render(dt); }
-        catch {
-          post.dispose();
-          post = null;
-          renderer.setRenderTarget(null);
-          renderer.render(scene, camera);
+      const draw = () => {
+        if (post) {
+          try { post.render(dt); return; }
+          catch { post.dispose(); post = null; renderer.setRenderTarget(null); }
         }
-      } else {
         renderer.render(scene, camera);
-      }
+      };
+      if (rt.paired) rt.paired.draw(draw); else draw();
       renderDiagnostics(renderer, activeQuality, ++renderCount, post?.aoSize);
       return moving;
-    }, { request: callback => requestAnimationFrame(callback), cancel: id => cancelAnimationFrame(id) }, !document.hidden);
+    }, { request: callback => requestAnimationFrame(callback), cancel: id => cancelAnimationFrame(id) }, !document.hidden, activeGesture);
 
     visibility = sceneVisibility(document, window, visible => {
       renderer.domElement.dataset.renderVisible = String(visible);
       controls.enabled = visible && !rt.walk && interactiveRef.current;
-      if (!visible) { rt.keys.clear(); cancelPointer(); }
+      if (!visible) { rt.keys.clear(); cancelPointer(); cancelHover(); orbitGesture = false; }
       loop?.setVisible(visible);
     });
     invalidate();
@@ -450,9 +570,11 @@ export default function Scene({
     return () => {
       loop?.dispose();
       visibility?.dispose();
-      controls.removeEventListener('change', invalidate);
-      controls.removeEventListener('end', invalidate);
-      renderer.domElement.removeEventListener('pointerdown', pdown);
+      cancelHover(); cancelPointer();
+      controls.removeEventListener('start', orbitStart);
+      controls.removeEventListener('change', orbitChange);
+      controls.removeEventListener('end', orbitEnd);
+      renderer.domElement.removeEventListener('pointerdown', pdown, true);
       renderer.domElement.removeEventListener('pointermove', pmove);
       renderer.domElement.removeEventListener('pointerup', pup);
       renderer.domElement.removeEventListener('pointercancel', cancelPointer);
@@ -470,9 +592,12 @@ export default function Scene({
       post?.dispose();
       envRT?.dispose();
       scene.environment = null;
+      rt.paired?.dispose();
+      furniture.dispose();
       disposeObjects(scene);
       restoreShadowTraversal();
       renderer.dispose();
+      renderer.forceContextLoss(); // This canvas is owned by this mount and will never be reused.
       renderer.domElement.remove();
       runtime.current = null;
     };
@@ -483,6 +608,8 @@ export default function Scene({
   useEffect(() => {
     const rt = runtime.current;
     if (!rt) return;
+    standOnMove.current = null;
+    risingTo.current = null;
     const wasWalk = rt.walk;
     rt.walk = mode === 'walk';
     rt.keys.clear();
@@ -492,6 +619,9 @@ export default function Scene({
     rt.syncProjection();
     rt.renderer.domElement.style.cursor = !interactiveRef.current ? 'default' : rt.walk ? 'grab' : 'default';
     const walkLayout = `${project.scale}:${geometrySignature}`;
+    if (!wasWalk && rt.walk && overviewFramed.current) {
+      previousOverview.current = { eye: rt.camera.position.clone(), target: rt.controls.target.clone(), layout: walkLayout };
+    }
     const room = project.rooms.find(r => r.id === selectedRoom);
     const alreadyInRoom = room && inside([rt.camera.position.x / project.scale, rt.camera.position.z / project.scale], room.polygon);
     if (rt.walk && (!wasWalk || rt.lastWalkLayout !== walkLayout || (rt.lastRoom !== selectedRoom && !alreadyInRoom))) {
@@ -506,7 +636,13 @@ export default function Scene({
       rt.lastWalkLayout = walkLayout;
     }
     if (wasWalk && !rt.walk && interactiveRef.current) {
-      rt.fit();
+      const overview = previousOverview.current;
+      if (overview && overview.layout === walkLayout) {
+        rt.camera.position.copy(overview.eye);
+        rt.controls.target.copy(overview.target);
+        rt.controls.update();
+      } else rt.fit(); // First overview after opening directly in walk mode, or a changed layout.
+      previousOverview.current = null;
     }
     rt.invalidate();
     rt.emitPose(true);
@@ -516,30 +652,68 @@ export default function Scene({
   useEffect(() => {
     const rt = runtime.current;
     if (!rt || !rt.walk || walkEyeHeight === undefined) return;
+    risingTo.current = null;
     rt.camera.position.y = Math.min(project.ceilingHeight - .25, walkEyeHeight);
     rt.invalidate();
     rt.emitPose(true);
   }, [walkEyeHeight, project.ceilingHeight]);
 
+  useEffect(() => { runtime.current?.syncInput(); }, [interactive]);
+  useEffect(() => { runtime.current?.invalidate(); }, [interactionActive]);
+  useEffect(() => {
+    const rt = runtime.current;
+    if (rt && !rt.walk && !externalCamera) rt.fit();
+  }, [geometrySignature, project.scale]);
+
   // Apply imperative camera commands (preset viewpoints, saved views, mini-plan click)
   useEffect(() => {
     const rt = runtime.current;
-    if (!rt || !cameraCommand) return;
+    if (!rt || !cameraCommand || (cameraCommand.mode === 'walk') !== rt.walk) return;
     if (cameraCommand.mode === 'walk') {
-      rt.camera.position.set(cameraCommand.pos[0] * project.scale, cameraCommand.pos[1], cameraCommand.pos[2] * project.scale);
-      if (cameraCommand.yaw !== undefined) rt.yaw = cameraCommand.yaw;
-      if (cameraCommand.pitch !== undefined) rt.pitch = cameraCommand.pitch;
-      rt.camera.rotation.order = 'YXZ';
-      rt.camera.rotation.set(rt.pitch, rt.yaw, 0);
+      const targetPos: [number, number, number] = [cameraCommand.pos[0] * project.scale, cameraCommand.pos[1], cameraCommand.pos[2] * project.scale];
+      const targetYaw = cameraCommand.yaw ?? rt.yaw;
+      const targetPitch = cameraCommand.pitch ?? rt.pitch;
+      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const dist = Math.hypot(targetPos[0] - rt.camera.position.x, targetPos[2] - rt.camera.position.z);
+      if (cameraCommand.animate && !reducedMotion && dist > .08 && dist < 18) {
+        flight.current = {
+          fromPos: [rt.camera.position.x, rt.camera.position.y, rt.camera.position.z],
+          toPos: targetPos,
+          fromYaw: rt.yaw,
+          toYaw: targetYaw,
+          fromPitch: rt.pitch,
+          toPitch: targetPitch,
+          elapsed: 0,
+          duration: .46,
+        };
+      } else {
+        flight.current = null;
+        rt.camera.position.set(...targetPos);
+        rt.yaw = targetYaw;
+        rt.pitch = targetPitch;
+        rt.camera.rotation.order = 'YXZ';
+        rt.camera.rotation.set(rt.pitch, rt.yaw, 0);
+      }
       const room = project.rooms.find(r => inside([cameraCommand.pos[0], cameraCommand.pos[2]], r.polygon));
+      // Saved v1 views do not carry a seated flag; recover a blocked saved eye too.
+      risingTo.current = null;
+      standOnMove.current = room && (cameraCommand.seated || !canWalk([cameraCommand.pos[0], cameraCommand.pos[2]], project,
+        stageRef.current === 'furnished' ? variantRef.current.furniture : [])) ? room.id : null;
       if (room) {
         rt.lastRoom = room.id;
         rt.lightingRoom = room.id;
         if (rt.lighting?.updateFocus(room.id, rt.camera.position)) rt.renderer.shadowMap.needsUpdate = true;
       }
     } else {
-      rt.camera.position.set(...cameraCommand.pos);
-      if (cameraCommand.target) rt.controls.target.set(...cameraCommand.target);
+      const shot = restoreOverview(cameraCommand, project.scale, rt.camera.position.distanceTo(rt.controls.target));
+      // Flush residual orbit damping before installing the saved composition.
+      const damping = rt.controls.enableDamping;
+      rt.controls.enableDamping = false;
+      rt.controls.update();
+      rt.controls.enableDamping = damping;
+      rt.camera.position.set(...shot.position);
+      rt.controls.target.set(...shot.target);
+      rt.controls.maxDistance = Math.max(rt.controls.maxDistance, rt.camera.position.distanceTo(rt.controls.target));
       rt.controls.update();
     }
     rt.invalidate();
@@ -564,196 +738,176 @@ export default function Scene({
     rt.invalidate();
   }, [externalCamera, project.scale]);
 
-  const architectureSignature = JSON.stringify({
-    rooms: project.rooms, walls: project.walls, scale: project.scale, ceiling: project.ceilingHeight,
-    materials: project.materials, finishes: variant.finishes, wallOverrides: variant.wallOverrides,
-    doorColor: variant.doorColor, doorStyle: variant.doorStyle,
-    skirtingColor: variant.skirtingColor, skirtingHeight: variant.skirtingHeight,
-    lighting: variant.lighting,
-    lights: variant.electrical.points.filter(pt => pt.type === 'light'),
-    electrical: (showElectrical3D || stage === 'rough' || stage === 'finishes') ? variant.electrical.points : null,
-    engineering: (showElectrical3D || stage === 'shell' || stage === 'rough') ? variant.engineering : null,
-    stage,
-    showElectrical3D,
-    showLifeZones,
-  });
+  // Commits may deep-copy version-1 JSON. Compare content once per changed input,
+  // never reserialize the material/photo catalogue for a camera tick or drag pose.
+  const layoutSignature = useMemo(() => JSON.stringify([geometrySignature, project.walls, project.scale, project.ceilingHeight]),
+    [geometrySignature, project.walls, project.scale, project.ceilingHeight]);
+  const finishSignature = useMemo(() => JSON.stringify([
+    project.materials, variant.finishes, variant.wallOverrides, variant.doorColor, variant.doorStyle, variant.skirtingColor, variant.skirtingHeight,
+  ]), [project.materials, variant.finishes, variant.wallOverrides, variant.doorColor, variant.doorStyle, variant.skirtingColor, variant.skirtingHeight]);
+  const lightSignature = useMemo(() => JSON.stringify([variant.lighting, variant.electrical.points.filter(pt => pt.type === 'light')]),
+    [variant.lighting, variant.electrical.points]);
+  const servicesSignature = useMemo(() => JSON.stringify([
+    (showElectrical3D || stage === 'rough' || stage === 'finishes') ? variant.electrical.points : null,
+    (showElectrical3D || stage === 'shell' || stage === 'rough') ? variant.engineering : null,
+  ]), [showElectrical3D, stage, variant.electrical.points, variant.engineering]);
 
   useEffect(() => {
     const rt = runtime.current;
     if (!rt) return;
-    const { root, scene, furnitureGroup, helperGroup } = rt;
-    disposeObjects(scene);
-    root.clear();
-    furnitureGroup.clear();
-    helperGroup.clear();
-    for (const o of [...scene.children])
-      if (o !== root && o !== helperGroup)
-        scene.remove(o);
-    root.scale.setScalar(project.scale);
-    root.add(shadowEnclosure(project));
+    const root = rt.architecture;
+    disposeObjects(root); root.clear();
+    rt.root.scale.setScalar(project.scale);
+    rt.ring.scale.setScalar(project.scale);
+    rt.zones.scale.setScalar(project.scale);
+    buildSceneShell(root, project, variant, stage, mode, rt.renderer.capabilities.getMaxAnisotropy(), rt.invalidate, cutawayStyle);
+    invalidateCasterShadows(rt.lighting, rt.renderer.shadowMap);
+    rt.invalidate();
+  }, [layoutSignature, finishSignature, mode, stage, cutawayStyle]);
 
-    const lookup = (room: string, s: 'floor' | 'walls' | 'ceiling') => {
-      if (stage === 'shell') return s === 'floor' ? SHELL_FLOOR : s === 'walls' ? SHELL_WALL : SHELL_CEIL;
-      if (stage === 'rough') return s === 'floor' ? ROUGH_FLOOR : s === 'walls' ? ROUGH_WALL : ROUGH_CEIL;
-      return project.materials.find(m => m.id === variant.finishes[room]?.[s]) ?? project.materials[0];
-    };
-    const lookupWall = (wallIndex: number, room: string) => {
-      if (stage === 'shell') return SHELL_WALL;
-      if (stage === 'rough') return ROUGH_WALL;
-      return project.materials.find(m => m.id === wallMaterialId(variant, wallIndex, room)) ?? lookup(room, 'walls');
-    };
-    const materialFor = (m: Material, w: number, h: number) => surfaceMaterial(m, w, h, rt.renderer.capabilities.getMaxAnisotropy(), rt.invalidate);
-    const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, angle = 0) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      mesh.position.set(x, y, z);
-      mesh.rotation.y = angle;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      root.add(mesh);
-      return mesh;
-    };
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt) return;
+    disposeObjects(rt.services); rt.services.clear();
+    rt.services.add(buildElectricalAndEngineering3D(project, variant, stage, showElectrical3D));
+    invalidateCasterShadows(rt.lighting, rt.renderer.shadowMap);
+    rt.invalidate();
+  }, [layoutSignature, servicesSignature, stage, showElectrical3D]);
 
-    for (const r of project.rooms) {
-      const shape = new THREE.Shape(r.polygon.map(([x, z]) => new THREE.Vector2(x, -z)));
-      const geom = new THREE.ShapeGeometry(shape);
-      geom.rotateX(-Math.PI / 2);
-      const bounds = new THREE.Box3().setFromBufferAttribute(geom.attributes.position as THREE.BufferAttribute);
-      const w = bounds.max.x - bounds.min.x, d = bounds.max.z - bounds.min.z;
-      const uv = geom.attributes.uv;
-      const pos = geom.attributes.position;
-      for (let i = 0; i < uv.count; i++)
-        uv.setXY(i, (pos.getX(i) - bounds.min.x) / w, (pos.getZ(i) - bounds.min.z) / d);
-      const floor = new THREE.Mesh(geom, materialFor(lookup(r.id, 'floor'), w * project.scale, d * project.scale));
-      floor.receiveShadow = true;
-      floor.userData.roomId = r.id;
-      floor.userData.surface = 'floor';
-      root.add(floor);
-      if (mode === 'walk') {
-        const ceil = new THREE.Mesh(geom.clone(), materialFor(lookup(r.id, 'ceiling'), w * project.scale, d * project.scale));
-        ceil.position.y = project.ceilingHeight / project.scale;
-        ceil.receiveShadow = true;
-        ceil.castShadow = true;
-        ceil.userData.roomId = r.id;
-        ceil.userData.surface = 'ceiling';
-        root.add(ceil);
-      }
-      if (r.id === selectedRoom && mode === '3d') {
-        const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(r.polygon.map(([x, z]) => new THREE.Vector3(x, .017, z))), new THREE.LineBasicMaterial({ color: '#366b59', transparent: true, opacity: .7 }));
-        root.add(ring);
-      }
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt) return;
+    disposeObjects(rt.ring); rt.ring.clear();
+    const r = project.rooms.find(r => r.id === selectedRoom);
+    if (r && mode === '3d') {
+      rt.ring.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(r.polygon.map(([x, z]) => new THREE.Vector3(x, .017, z))),
+        new THREE.LineBasicMaterial({ color: '#366b59', transparent: true, opacity: .7 })));
     }
+    rt.invalidate();
+  }, [geometrySignature, selectedRoom, mode]);
 
-    project.walls.forEach((w, wallIndex) => {
-      const length = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
-      const ux = (w.b[0] - w.a[0]) / length, uz = (w.b[1] - w.a[1]) / length;
-      const angle = -Math.atan2(uz, ux);
-      const wallH = (mode === 'walk' ? project.ceilingHeight : 1.18) / project.scale;
-      const neutral = new THREE.MeshStandardMaterial({ color: stage === 'shell' ? '#c2c0b7' : '#e0dacc', roughness: .9 });
-      const segment = (s: number, e: number, bottom: number, top: number) => {
-        if (e <= s || top <= bottom) return;
-        for (const face of wallFaceSpans(w, project, s, e)) {
-          const x = w.a[0] + ux * (face.start + face.end) / 2, z = w.a[1] + uz * (face.start + face.end) / 2;
-          const width = face.end - face.start;
-          const positive = face.positive ? materialFor(lookupWall(wallIndex, face.positive), width * project.scale, (top - bottom) * project.scale) : neutral;
-          const negative = face.negative ? materialFor(lookupWall(wallIndex, face.negative), width * project.scale, (top - bottom) * project.scale) : neutral;
-          const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, top - bottom, .13), [neutral, neutral, neutral, neutral, positive, negative]);
-          mesh.position.set(x, (top + bottom) / 2, z);
-          mesh.rotation.y = angle;
-          mesh.castShadow = false;
-          mesh.receiveShadow = true;
-          mesh.userData.wallRooms = { positive: face.positive, negative: face.negative };
-          mesh.userData.wallIndex = wallIndex;
-          root.add(mesh);
-          addBox(width, .035 / project.scale, .15, x, top, z, neutral, angle);
-        }
-      };
-      for (const [s, e] of solidSpans(w))
-        segment(s, e, 0, wallH);
-      for (const o of w.openings ?? []) {
-        if (o.kind === 'window') {
-          const sill = o.sillHeight ?? openingHeights.windowSill;
-          const head = o.headHeight ?? openingHeights.windowHead;
-          segment(o.start, o.end, 0, Math.min(sill / project.scale, wallH));
-          segment(o.start, o.end, head / project.scale, wallH);
-          root.add(windowAssembly(w, o, project.scale, project.ceilingHeight, windowInteriorSide(project, w, o)));
-        } else {
-          const head = o.headHeight ?? openingHeights.door;
-          segment(o.start, o.end, head / project.scale, wallH);
-        }
-      }
-    });
-
-    // Architectural & renovation details
-    root.add(buildDoorAssemblies(project, variant, stage, mode));
-    root.add(buildSkirtingBoards(project, variant, stage));
-    root.add(buildWindowCurtains(project, stage, mode));
-    root.add(buildElectricalAndEngineering3D(project, variant, stage, showElectrical3D));
-    if (showLifeZones && stage === 'furnished') {
-      root.add(buildLifeZones3D(project, variant));
-    }
-
-    root.add(furnitureGroup);
-    const base = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#efede7', roughness: 1 }));
-    base.rotation.x = -Math.PI / 2;
-    base.position.y = -.12;
-    base.receiveShadow = true;
-    scene.add(base);
-
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt) return;
+    if (rt.lighting) { rt.scene.remove(rt.lighting); disposeObjects(rt.lighting); }
+    // A quality-only change resizes existing shadow targets in setQuality.
     rt.lighting = sceneLighting(project, variant, quality, selectedRoom);
-    rt.lightingRoom = selectedRoom;
-    if (rt.walk) {
-      const room = project.rooms.find(candidate => inside([rt.camera.position.x / project.scale, rt.camera.position.z / project.scale], candidate.polygon));
-      if (room) { rt.lightingRoom = room.id; rt.lighting.updateFocus(room.id, rt.camera.position); }
-    }
-    scene.add(rt.lighting);
-    rt.renderer.domElement.dataset.lightRoom = rt.lightingRoom;
+    rt.scene.add(rt.lighting);
     rt.renderer.domElement.dataset.activeLampCount = String(lampBudget(project, variant).active);
-    rt.renderer.shadowMap.needsUpdate = true;
+    invalidateCasterShadows(rt.lighting, rt.renderer.shadowMap);
     rt.invalidate();
-  }, [architectureSignature, mode, selectedRoom, quality]);
+  }, [layoutSignature, lightSignature]);
+
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt?.lighting) return;
+    const position = rt.walk ? rt.camera.position : undefined;
+    const roomId = (position && project.rooms.find(r => inside([position.x / project.scale, position.z / project.scale], r.polygon))?.id) ?? selectedRoom;
+    rt.lightingRoom = roomId;
+    rt.renderer.domElement.dataset.lightRoom = roomId;
+    if (rt.lighting.updateFocus(roomId, position)) rt.renderer.shadowMap.needsUpdate = true;
+    rt.invalidate();
+  }, [layoutSignature, lightSignature, selectedRoom, mode]);
 
   useEffect(() => {
     const rt = runtime.current;
     if (!rt) return;
-    const { root, furnitureGroup, helperGroup } = rt;
-    disposeObjects(furnitureGroup);
-    furnitureGroup.clear();
-    disposeObjects(helperGroup);
-    helperGroup.clear();
-    const pendingGlb: { cancel: () => void }[] = [];
-
-    if (stage === 'furnished') {
-      const conflictingIds = new Set([
-        ...furnitureOverlaps(project, variant.furniture).flatMap(o => [o.a.id, o.b.id]),
-        ...doorwayObstructions(project, variant.furniture).map(d => d.furnitureId),
-        ...doorSwingConflicts(project, variant.furniture).flatMap(c => c.furnitureId ? [c.furnitureId] : []),
-      ]);
-      for (const f of variant.furniture) {
-        const g = furnitureMesh(f);
-        g.scale.setScalar(1 / project.scale);
-        furnitureGroup.add(g);
-        if (f.kind === 'custom_glb' && f.modelAssetId) {
-          pendingGlb.push(attachCustomGlbToFurnitureGroup(g, f.modelAssetId, f.id, f.roomId, f.width, f.height, f.depth, f.elevation ?? 0, () => {
-            rt.renderer.shadowMap.needsUpdate = true;
-            rt.invalidate();
-          }));
-        }
-        if (f.id === selectedFurniture || conflictingIds.has(f.id)) {
-          root.updateMatrixWorld(true);
-          const helper = new THREE.BoxHelper(g, conflictingIds.has(f.id) ? '#a33b2e' : '#3c7764');
-          helperGroup.add(helper);
-        }
-      }
+    if (rt.furniture.sync(stage === 'furnished' ? variant.furniture : [], project.scale)) {
+      invalidateCasterShadows(rt.lighting, rt.renderer.shadowMap);
+      rt.invalidate();
     }
-    rt.renderer.shadowMap.needsUpdate = true;
-    rt.invalidate();
-    return () => { pendingGlb.forEach(p => p.cancel()); };
-  }, [architectureSignature, variant.furniture, selectedFurniture, mode, stage]);
+  }, [variant.furniture, stage, project.scale]);
 
   useEffect(() => {
-    if (runtime.current && !runtime.current.walk && interactive)
-      runtime.current.fit();
-  }, [geometrySignature, project.scale, interactive]);
+    const rt = runtime.current;
+    if (!rt) return;
+    syncLifeZones3D(rt.zones, project, stage === 'furnished' && showLifeZones ? variant : null);
+    rt.invalidate();
+  }, [variant.furniture, project.scale, stage, showLifeZones]);
+
+  const conflicts = useMemo(() => stage !== 'furnished' ? new Set<string>() : new Set([
+    ...furnitureOverlaps(project, variant.furniture).flatMap(o => [o.a.id, o.b.id]),
+    ...doorwayObstructions(project, variant.furniture).map(d => d.furnitureId),
+    ...doorSwingConflicts(project, variant.furniture).flatMap(c => c.furnitureId ? [c.furnitureId] : []),
+  ]), [project, variant.furniture, stage]);
+
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt) return;
+    const previous = new Map(rt.helperGroup.children.map(o => [o.name, o as THREE.BoxHelper]));
+    for (const [id, group] of rt.furniture.groups) {
+      if (id !== selectedFurniture && !conflicts.has(id)) continue;
+      group.updateWorldMatrix(true, true);
+      const helper = previous.get(id) ?? new THREE.BoxHelper(group);
+      helper.setFromObject(group);
+      helper.material.color.set(conflicts.has(id) ? '#a33b2e' : '#3c7764');
+      if (!helper.parent) { helper.name = id; rt.helperGroup.add(helper); }
+      previous.delete(id);
+    }
+    for (const helper of previous.values()) { rt.helperGroup.remove(helper); helper.dispose(); }
+    rt.invalidate();
+  }, [conflicts, selectedFurniture, variant.furniture, project.scale, stage]);
+
+
+  useEffect(() => {
+    const rt = runtime.current;
+    if (!rt || !comparison) return;
+    const { renderer } = rt;
+    const alternate = new THREE.Group(), physical = new THREE.Group(), shell = new THREE.Group(), items = new THREE.Group();
+    physical.scale.setScalar(project.scale);
+    physical.add(shell, items, buildElectricalAndEngineering3D(project, comparison.variant, stage, showElectrical3D));
+    buildSceneShell(shell, project, comparison.variant, stage, mode, renderer.capabilities.getMaxAnisotropy(), rt.invalidate, cutawayStyle);
+    const lights = sceneLighting(project, comparison.variant, quality, selectedRoom);
+    alternate.add(physical, lights); alternate.visible = false; rt.scene.add(alternate);
+    const update = () => {
+      invalidateCasterShadows(lights, renderer.shadowMap);
+      rt.invalidate();
+    };
+    const furniture = retainedFurniture(items, update);
+    furniture.sync(stage === 'furnished' ? comparison.variant.furniture : [], project.scale);
+    const leftMarks = comparison.diff ? differenceMarks(rt.architecture, rt.furniture.groups, comparison.diff.left, comparison.diff, project.scale) : new THREE.Group();
+    rt.scene.add(leftMarks);
+    if (comparison.diff) alternate.add(differenceMarks(shell, furniture.groups, comparison.diff.right, comparison.diff, project.scale));
+    // Editor-only aids are not differences (and would break identical-variant registration).
+    rt.ring.visible = rt.helperGroup.visible = false;
+    const left = [rt.root, leftMarks, ...(rt.lighting ? [rt.lighting] : [])];
+    let lastRoom = '', alive = true;
+    const bitmap = comparison.bitmap.current;
+    const ctx = bitmap?.getContext('2d', { alpha: false });
+    const paired = {
+      syncCutaway(cutWalls: Set<number>) {
+        applyWallCutaway(shell, cutWalls);
+      },
+      draw(frame: () => void) {
+        if (lastRoom !== rt.lightingRoom) {
+          if (lights.updateFocus(rt.lightingRoom, rt.walk ? rt.camera.position : undefined)) renderer.shadowMap.needsUpdate = true;
+          lastRoom = rt.lightingRoom;
+        }
+        const dirty = renderer.shadowMap.needsUpdate;
+        drawRegisteredPair(left, alternate, frame, () => {
+          // Capture synchronously before WebGL's non-preserved backbuffer is reused for A.
+          if (bitmap && ctx) {
+            const source = renderer.domElement;
+            if (bitmap.width !== source.width) bitmap.width = source.width;
+            if (bitmap.height !== source.height) bitmap.height = source.height;
+            ctx.drawImage(source, 0, 0);
+          }
+          renderer.shadowMap.needsUpdate = dirty;
+        });
+      },
+      dispose() {
+        if (!alive) return;
+        alive = false;
+        furniture.dispose(); disposeCompareLayer(alternate); disposeCompareLayer(leftMarks);
+        rt.ring.visible = rt.helperGroup.visible = true;
+        if (bitmap) { bitmap.width = 0; bitmap.height = 0; }
+        if (rt.paired === paired) rt.paired = null;
+      },
+    };
+    rt.paired = paired;
+    update();
+    return paired.dispose;
+  }, [comparison, project, variant, mode, stage, cutawayStyle, selectedRoom, showElectrical3D, quality]);
 
   return <div className="scene-host" ref={host} aria-label={mode === 'walk' ? 'Интерьер квартиры: WASD для прогулки' : 'Трёхмерная квартира: перетаскивайте для вращения'}>
     {failure && <div className="webgl-error">3D недоступен в этом браузере. План 2D и все настройки работают.</div>}

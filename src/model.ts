@@ -15,6 +15,7 @@ export interface SavedView {
   name: string;
   roomId: string;
   mode: '3d' | 'walk';
+  /** X/Z use plan units; Y is metres (also for target). */
   pos: [number, number, number];
   target?: [number, number, number];
   yaw?: number;
@@ -34,7 +35,7 @@ export const electricalNames: Record<ElectricalType, string> = { socket: 'Роз
 export const electricalSymbols: Record<ElectricalType, string> = { socket: 'Р', switch: 'В', light: 'С', network: 'И', appliance: 'Т' };
 export const MAX_ELECTRICAL_POINTS = 300, MAX_ELECTRICAL_CONNECTIONS = 600;
 export type EngineeringType = 'riser' | 'radiator' | 'ac' | 'drain' | 'manifold';
-export interface EngineeringItem { id: string; roomId: string; type: EngineeringType; x: number; z: number; label?: string }
+export interface EngineeringItem { id: string; roomId: string; type: EngineeringType; x: number; z: number; height?: number; label?: string }
 export interface HeatedFloorZone { id: string; roomId: string; areaM2: number; wattsPerM2: number; label?: string }
 export interface EngineeringLayer { items: EngineeringItem[]; heatedFloors: HeatedFloorZone[] }
 export const engineeringNames: Record<EngineeringType, string> = { riser: 'Стояк воды/канализации', radiator: 'Радиатор отопления', ac: 'Кондиционер / трасса', drain: 'Слив / трап', manifold: 'Коллекторный узел' };
@@ -258,7 +259,8 @@ export function solidSpans(w: Wall): [number, number][] {
 }
 function distSegment(p: Point, a: Point, b: Point): number {
   const dx = b[0] - a[0], dz = b[1] - a[1];
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz)));
+  const len2 = dx * dx + dz * dz;
+  const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len2)) : 0;
   return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dz);
 }
 export function blocksWalking(f: Furniture): boolean {
@@ -317,7 +319,7 @@ export function furnitureOverlaps(p: Project, furniture: Furniture[]): { a: Furn
   }
   return result;
 }
-function polygonDistance(a: Point[], b: Point[]): number {
+export function polygonDistance(a: Point[], b: Point[]): number {
   if (footprintOverlap(a, b)) return 0;
   let min = Infinity;
   for (const pt of a) for (let i = 0; i < b.length; i++)
@@ -439,6 +441,16 @@ export function snapFurnitureToWalls(f: Furniture, p: Project, thresholdM = .12)
   if (fitsFurniture(onlyZ, p)) return onlyZ;
   return f;
 }
+export function placedFurniture(p: Project, old: Furniture, x: number, z: number, snap: boolean): Furniture {
+  // The dragged centre chooses the room, so one gesture can cross a doorway.
+  const room = roomAt(p, [x, z]);
+  const candidate = { ...old, roomId: room?.id ?? old.roomId, x, z };
+  const snapped = snap ? snapFurnitureToWalls(candidate, p) : candidate;
+  const next = boundFurniture(snapped, p);
+  if (!fitsFurniture(next, p))
+    throw Error('Предмет не помещается в комнате.');
+  return next;
+}
 // These edits preserve the selected object's identity and the active variant.
 export function moveFurniture(p: Project, furnitureId: string, x: number, z: number, options?: { snap?: boolean }): Furniture {
   const variant = p.variants.find(v => v.id === p.activeVariantId)!;
@@ -446,13 +458,7 @@ export function moveFurniture(p: Project, furnitureId: string, x: number, z: num
   if (index < 0)
     throw Error('Предмет больше не выбран.');
   const old = variant.furniture[index];
-  // The dragged centre chooses the room, so one gesture can cross a doorway.
-  const room = roomAt(p, [x, z]);
-  const candidate = { ...old, roomId: room?.id ?? old.roomId, x, z };
-  const snapped = options?.snap ? snapFurnitureToWalls(candidate, p) : candidate;
-  const next = boundFurniture(snapped, p);
-  if (!fitsFurniture(next, p))
-    throw Error('Предмет не помещается в комнате.');
+  const next = placedFurniture(p, old, x, z, options?.snap ?? false);
   variant.furniture[index] = next;
   return next;
 }
@@ -743,6 +749,7 @@ export function setCeilingHeight(p: Project, height: number): void {
   for (const v of p.variants) {
     v.furniture = v.furniture.map(f => (f.elevation ?? 0) > 0 ? { ...f, elevation: Math.min(f.elevation!, height - f.height) } : f);
     v.electrical.points = v.electrical.points.map(pt => ({ ...pt, height: Math.min(pt.height, height) }));
+    if (v.engineering) v.engineering.items = v.engineering.items.map(it => it.height === undefined ? it : { ...it, height: Math.min(it.height, height) });
   }
 }
 export function validateFurnitureElevation(f: Furniture, ceilingHeight: number): void {
@@ -843,7 +850,9 @@ export function validateProject(raw: unknown): Project {
       if (!Array.isArray(v.savedViews) || v.savedViews.length > 30)
         throw Error('Некорректные сохранённые ракурсы.');
       for (const sv of v.savedViews) {
-        if (!sv || typeof sv.id !== 'string' || typeof sv.name !== 'string' || sv.name.length > 80 || !rooms.some(r => r.id === sv.roomId) || !['3d', 'walk'].includes(sv.mode) || !Array.isArray(sv.pos) || sv.pos.length !== 3 || !sv.pos.every(Number.isFinite))
+        if (!sv || typeof sv.id !== 'string' || typeof sv.name !== 'string' || sv.name.length > 80 || !rooms.some(r => r.id === sv.roomId) || !['3d', 'walk'].includes(sv.mode) || !Array.isArray(sv.pos) || sv.pos.length !== 3 || !sv.pos.every(Number.isFinite)
+          || (sv.target !== undefined && (!Array.isArray(sv.target) || sv.target.length !== 3 || !sv.target.every(Number.isFinite)))
+          || (sv.yaw !== undefined && !Number.isFinite(sv.yaw)) || (sv.pitch !== undefined && !Number.isFinite(sv.pitch)))
           throw Error('Некорректный сохранённый ракурс.');
       }
     }
@@ -861,7 +870,7 @@ export function validateProject(raw: unknown): Project {
         throw Error('Некорректный слой инженерии.');
       for (const it of v.engineering.items) {
         const room = p.rooms.find(r => r.id === it?.roomId);
-        if (!it || typeof it.id !== 'string' || !Object.hasOwn(engineeringNames, it.type) || !room || ![it.x, it.z].every(Number.isFinite) || !electricalPointInRoom([it.x, it.z], room) || (it.label !== undefined && (typeof it.label !== 'string' || it.label.length > 60)))
+        if (!it || typeof it.id !== 'string' || !Object.hasOwn(engineeringNames, it.type) || (it.height !== undefined && (!Number.isFinite(it.height) || it.height < 0 || it.height > p.ceilingHeight)) || !room || ![it.x, it.z].every(Number.isFinite) || !electricalPointInRoom([it.x, it.z], room) || (it.label !== undefined && (typeof it.label !== 'string' || it.label.length > 60)))
           throw Error('Некорректная инженерная отметка.');
       }
       for (const z of v.engineering.heatedFloors) {
