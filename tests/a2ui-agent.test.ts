@@ -126,6 +126,8 @@ test('offline A2UI 1.0 advisor, buildAgentContext, A2UIRenderer, and AgentPanel 
     project, variant, roomId: 'living', actionHandlers: { mutate: () => true, notify: () => {} },
   }));
   assert.match(panelMarkup, /AI-помощник \(A2UI 1\.0\)/);
+  // Before provider discovery completes, even the first quick prompt must use the built-in advisor.
+  assert.match(panelMarkup, /<option value="offline" selected="">/);
   assert.match(panelMarkup, /Codex CLI/);
   assert.match(panelMarkup, /Claude Code/);
   assert.match(panelMarkup, /OpenCode/);

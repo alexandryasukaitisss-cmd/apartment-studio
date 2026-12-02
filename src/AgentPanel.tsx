@@ -30,7 +30,7 @@ export default function AgentPanel({
 }) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [serverOnline, setServerOnline] = useState<boolean | null>(null);
-  const [provider, setProvider] = useState<'auto' | 'codex' | 'claude' | 'opencode' | 'gemini' | 'ollama' | 'offline'>('auto');
+  const [provider, setProvider] = useState<'auto' | 'codex' | 'claude' | 'opencode' | 'gemini' | 'ollama' | 'offline'>('offline');
   const [model, setModel] = useState('');
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,7 +57,7 @@ export default function AgentPanel({
         const list = Array.isArray(data.providers) ? (data.providers as ProviderStatus[]) : [];
         setProviders(list);
         setServerOnline(true);
-        if (!list.some(p => p.available)) setProvider('offline');
+        if (list.some(p => p.available)) setProvider('auto');
       })
       .catch(() => {
         if (!active) return;
@@ -134,7 +134,9 @@ export default function AgentPanel({
         </span>
       </div>
       <p className="small-note">
-        Карточки действий по текущему плану и комнате. Любое изменение отменяется через ⌘Z.
+        {serverOnline === false
+          ? 'Работает встроенный офлайн-помощник. Для доступа к CLI запустите локальный сервер.'
+          : 'Карточки действий по текущему плану и комнате.'} Любое изменение отменяется через ⌘Z.
       </p>
     </div>
 

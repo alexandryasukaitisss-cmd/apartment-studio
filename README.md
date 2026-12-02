@@ -8,11 +8,11 @@
 
 Apartment Studio helps you plan a renovation in the browser. Start with a demo apartment or import your own JSON project, then walk through a 2D plan and a 3D view, try wall and floor finishes, place furniture, mark doors, windows, sockets, and get a material and work estimate.
 
-Everything stays on your device. There is no account, cloud sync, or telemetry.
+The planner saves your project in your browser. No account, cloud sync or telemetry is required.
 
 The demo runs entirely in the browser. Product URL import needs the local server; offline HTML/text import and project JSON import work without it.
 
-Version 0.2.0. Free for personal and non-commercial use ([PolyForm Noncommercial 1.0.0](LICENSE)).
+Version 0.3.0. Free for personal and non-commercial use ([PolyForm Noncommercial 1.0.0](LICENSE)).
 
 Русская версия: [README.ru.md](README.ru.md).
 
@@ -48,17 +48,14 @@ npm run dev
 
 ## What is included
 
-- 2D plan with rooms, walls, doors, windows, furniture, electrical points, engineering items, a ruler, door swings, and live camera FOV cone.
-- Synchronized **2D + 3D Split View**, 3D cutaway scene, and first-person walk-through camera (with preset room viewpoints, saved views, auto-tour, and eye-level toggle).
-- **4 renovation stages** in 3D: bare concrete shell, rough-in/engineering, finishes without furniture, and fully furnished apartment.
-- **2D Wall Elevation view** (with exact cm heights for sockets, switches, openings, furniture, and human scale figure) + **Before/After split-curtain variant comparison**.
-- Realistic 3D details: procedural bump maps + RoomEnvironment IBL lighting, 3D interior doors (framed or flush hidden), skirting boards, curtains, 3D wall electrical outlets, 1-click whole-apartment style presets, and local `.glb`/`.gltf` 3D model import.
-- **Smart Layout Audit**: net room dimensions after plaster/screed/ceiling allowances, large-furniture delivery route & 90° turn check from entrance, plumbing slope & riser distance checks, inward bathroom door alerts, TV glare & window blocking checks, entrance dirty-zone & privacy cone, storage index + household storage checklist.
-- 7-stage **Renovation Roadmap** linked to measured areas, electrical counts, and budgets, plus material/consumables/work estimates and comparison across up to 20 variants.
-- Export: project JSON, estimate CSV, wall elevation SVG, and a printable work brief for builders/electricians (HTML/PDF).
-- Offline product import from saved HTML or pasted characteristics, plus an optional local URL reader for supported stores.
-- **A2UI 1.0 Generative UI Assistant + Multi-CLI support**: interactive native A2UI v1.0 cards with safe, undoable `callAgentFunction` actions powered by your local CLI agents (**Codex**, **Claude Code**, **OpenCode**, **Gemini CLI**, **Ollama**) or a built-in offline A2UI advisor, plus a standalone terminal CLI (`npm run agent`).
-- Undo/redo, autosave to IndexedDB, and explicit project export/import.
+- **Studio workspace:** collapse the side panels or view the 2D plan and 3D scene side by side. Pan the plan, zoom around a fixed point (− / +), or fit the whole apartment or selected room (All / Room).
+- **Place furniture:** live snap guides show alignment and clearance in centimetres as you drag. The 3D scene keeps unchanged layers in place.
+- **Explore in 3D:** smart cutaway lowers walls between you and the room as the camera moves. Choose a fixed 1.2 m cut or full walls instead. In walkthrough mode, pick a walkable spot on the mini-plan or move to stand up from a seat.
+- **Review a wall:** edit furniture and electrical points on a Wall Elevation as seen from inside the room. Compare variants with a Before/After curtain: both views share one WebGL context and align pixel for pixel, with outlines marking differences.
+- **Preview finishes and light:** colour and bump textures share a pattern that continues across wall segments at a consistent scale in metres. Window openings determine where daylight enters.
+- **Review renovation decisions:** follow a guided tour with smooth camera flights to layout findings and room viewpoints. Preview four stages, from bare shell to furnished rooms.
+- **Plan and estimate:** audit furniture access, plumbing slope, door swings, glare and storage. A seven-step roadmap links quantities to costs. Compare up to 20 variants and export a project (JSON), estimate (CSV), elevation (SVG) or printable work brief.
+- **Work locally:** autosave to IndexedDB, undo edits, and import products from saved HTML or text. The built-in A2UI 1.0 advisor offers undoable actions offline; the local server also supports Codex, Claude Code, OpenCode, Gemini CLI and Ollama.
 
 ## AI Agent via CLI (A2UI 1.0)
 
@@ -93,7 +90,7 @@ All CLI invocations run strictly without shell interpolation (`shell: false`), v
 ## Tests
 
 ```sh
-npm test          # 225 app tests
+npm test          # 249 app tests
 npm run test:server # 67 server tests
 npm run build
 ```
