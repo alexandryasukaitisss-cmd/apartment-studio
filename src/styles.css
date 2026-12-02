@@ -16,6 +16,19 @@
   --surface:#fbfaf6;
   --chrome:#f5f2eb;
   --canvas:#eae6dd;
+  --glass-bg:linear-gradient(165deg, rgba(255,254,250,.78), rgba(246,243,235,.64));
+  --glass-bg-elevated:linear-gradient(165deg, rgba(255,254,250,.86), rgba(246,243,235,.74));
+  --glass-bg-dark:rgba(22,30,26,.72);
+  --glass-bg-warn:linear-gradient(165deg, rgba(255,248,226,.90), rgba(248,226,181,.78));
+  --glass-blur:blur(18px) saturate(1.65) contrast(1.03);
+  --glass-blur-strong:blur(24px) saturate(1.75) contrast(1.04);
+  --glass-rim:rgba(255,255,255,.76);
+  --glass-dark-rim:rgba(255,255,255,.22);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.92), inset 0 -.5px 0 rgba(28,35,31,.08),
+    0 0 0 1px rgba(28,35,31,.10), 0 6px 18px -6px rgba(24,32,28,.16), 0 1px 2px rgba(24,32,28,.08);
+  --glass-shadow-popover:inset 0 1px 0 rgba(255,255,255,.92), 0 0 0 1px rgba(28,35,31,.14),
+    0 12px 28px -9px rgba(24,32,28,.27), 0 2px 4px rgba(24,32,28,.10);
+  --scrim-blur:blur(6px);
   --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace
 }
 * {
@@ -333,8 +346,6 @@ h2 {
   padding:12px;
   border:1px solid #d7d8cf;
   border-radius:8px;
-  background:#f9f8f3dd;
-  box-shadow:0 3px 12px #55555504
 }
 .canvas-help span {
   font-size:10px;
@@ -355,7 +366,6 @@ h2 {
 }
 .day-switch.compact {
   margin:0;
-  background:#f9f8f3dd
 }
 .day-switch.compact button {
   padding:8px 11px;
@@ -529,7 +539,10 @@ h2 {
 .surface-tabs button {
   flex:1;
   border-radius:0;
-  padding:11px 5px;
+  padding:10px 6px;
+  white-space:nowrap;
+  line-height:16px;
+  border-bottom:2px solid transparent;
   font-size:12px
 }
 .surface-tabs button.active {
@@ -793,9 +806,7 @@ h2 {
   bottom:24px;
   left:50%;
   transform:translateX(-50%);
-  background:#305b4b;
-  color:white;
-  box-shadow:0 8px 35px #24332830;
+  color:var(--ink);
   max-width:calc(100vw - 30px);
   width:max-content;
   border-radius:8px;
@@ -806,7 +817,8 @@ h2 {
   font-size:12px
 }
 .toast.error {
-  background:#8c4d3c
+  color:#782f23;
+  border-left:3px solid #9d4534
 }
 .toast button {
   padding:0 3px;
@@ -819,7 +831,9 @@ h2 {
 .dialog-backdrop {
   position:fixed;
   inset:0;
-  background:#25352b55;
+  background:rgba(24,30,27,.34);
+  -webkit-backdrop-filter:var(--scrim-blur);
+  backdrop-filter:var(--scrim-blur);
   z-index:40;
   display:flex;
   align-items:center;
@@ -829,10 +843,11 @@ h2 {
 .dialog {
   width:510px;
   max-width:100%;
-  background:#f9f8f5;
+  background:#faf8f2;
+  border:1px solid var(--glass-rim);
   border-radius:12px;
   padding:28px;
-  box-shadow:0 25px 70px #1a302f35
+  box-shadow:0 0 0 1px #232b2421, 0 20px 56px -10px #18201c47
 }
 .dialog p {
   font-size:12px;
@@ -870,7 +885,6 @@ h2 {
   gap:5px
 }
 .walk-controls button {
-  background:#f9f8f3eb;
   border:1px solid var(--line);
   width:40px;
   height:40px;
@@ -1143,11 +1157,9 @@ h2 {
   overflow: auto;
   box-sizing: border-box;
   padding: 14px;
-  background: #fffdf8;
   color: #243b30;
   border: 1px solid #b5bdaf;
   border-radius: 12px;
-  box-shadow: 0 10px 35px #172c3433;
 }
 .context-catalog {
   display: grid;
@@ -1328,6 +1340,8 @@ h2 {
   max-width:170px;
 }
 .split-stage {
+  grid-area:1 / 1 / -1;
+  grid-template-rows:subgrid;
   height:100%;
   display:grid;
   grid-template-columns:minmax(0,44fr) minmax(0,56fr);
@@ -1345,7 +1359,7 @@ h2 {
   display:flex;
   align-items:center;
   justify-content:center;
-  padding:96px 14px 72px;
+  padding:8px 14px 72px;
 }
 .split-scene {
   height:100%;
@@ -1353,12 +1367,11 @@ h2 {
 @container (max-width: 640px) {
   .split-stage {
     grid-template-columns:1fr;
-    grid-template-rows:45% 55%;
   }
   .split-plan {
     border-right:none;
     border-bottom:1px solid var(--line);
-    padding:54px 12px 12px;
+    padding:8px 12px 12px;
   }
 }
 
@@ -1524,20 +1537,19 @@ h2 {
   width:30px;
   height:30px;
   border-radius:999px;
-  background:#1f5c48;
+  background:var(--accent);
   color:#fff;
   display:flex;
   align-items:center;
   justify-content:center;
   font-size:13px;
-  box-shadow:0 2px 8px #00000033;
+  box-shadow:inset 0 1px 0 #ffffff66, 0 0 0 1px #173a2e, 0 2px 6px #15261d40;
 }
 .compare-badge {
   position:absolute;
   top:12px;
   padding:5px 10px;
   border-radius:6px;
-  background:#1f2824cc;
   color:#fff;
   font-size:11px;
   font-weight:600;
@@ -2118,9 +2130,9 @@ h2 {
   font-variant-numeric:tabular-nums;
 }
 
-/* Compact 52px macOS/Studio Titlebar instead of a bloated marketing header */
+/* Compact 50px macOS/Studio Titlebar instead of a bloated marketing header */
 .header {
-  height:52px;
+  height:50px;
   padding:0 16px;
   gap:14px;
   background:var(--chrome);
@@ -2188,7 +2200,7 @@ h2 {
   background:var(--surface);
   color:var(--ink);
   font-weight:600;
-  box-shadow:0 1px 2px #1c211e14, 0 0 0 1px #cbc5b7;
+  box-shadow:inset 0 1px 0 #fff, 0 1px 3px #1c211e24, 0 0 0 1px #cbc5b7;
 }
 
 .header-actions {
@@ -2369,7 +2381,7 @@ h2 {
   display:flex;
   flex-direction:column;
   align-items:flex-start;
-  gap:6px;
+  gap:5px;
   pointer-events:none;
 }
 .canvas-top-stack > * {
@@ -2382,7 +2394,7 @@ h2 {
   flex-wrap:wrap;
   justify-content:flex-start;
   align-items:center;
-  gap:6px;
+  gap:5px;
   pointer-events:none;
 }
 .canvas-top-stack .canvas-toolbar > * {
@@ -2393,13 +2405,9 @@ h2 {
   align-items:center;
   flex-wrap:wrap;
   gap:3px;
-  background:#fbfaf5eb;
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
   border:1px solid #cbc5b7;
   border-radius:6px;
   padding:2px;
-  box-shadow:0 1px 3px #1c211e0d;
 }
 .toolbar-pill-group .fit-view {
   margin:0;
@@ -2421,13 +2429,9 @@ h2 {
 .undo-tools,
 .ceiling-view-controls,
 .plan-layer-tools {
-  background:#fbfaf5eb;
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
   border:1px solid #cbc5b7;
   border-radius:6px;
   padding:2px;
-  box-shadow:0 1px 3px #1c211e0d;
 }
 .plan-layer-tools {
   padding:2px 8px 2px 3px;
@@ -2446,9 +2450,7 @@ h2 {
   font-size:11.5px;
   border-radius:6px;
   border:1px solid #cbc5b7;
-  background:#fbfaf5eb;
   color:var(--ink);
-  box-shadow:0 1px 3px #1c211e0d;
 }
 .undo-tools .icon-button {
   width:26px;
@@ -2463,14 +2465,10 @@ h2 {
   font-size:11px;
 }
 .toolbar-select {
-  background:#fbfaf5eb;
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
   border:1px solid #cbc5b7;
   border-radius:6px;
   padding:2px 6px;
   min-height:30px;
-  box-shadow:0 1px 3px #1c211e0d;
 }
 .toolbar-select select {
   border:0;
@@ -2481,14 +2479,10 @@ h2 {
   color:var(--ink);
 }
 .viewpoint-tools {
-  background:#fbfaf5eb;
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
   border:1px solid #cbc5b7;
   border-radius:6px;
   padding:2px;
   gap:2px;
-  box-shadow:0 1px 3px #1c211e0d;
 }
 .viewpoint-select {
   border:0;
@@ -2520,13 +2514,11 @@ h2 {
   flex-wrap:wrap;
   gap:10px;
   padding:5px 10px;
-  background:#fcf6e8f2;
   border:1px solid #dec692;
   border-left:3px solid #b5652a;
   border-radius:5px;
   font-size:11.5px;
   color:#5b3b11;
-  box-shadow:0 1px 4px #1c211e10;
 }
 .stage-banner button {
   padding:3px 8px;
@@ -2547,8 +2539,6 @@ h2 {
   flex-wrap:wrap;
   gap:12px;
   padding:5px 10px;
-  background:#fbfaf5eb;
-  backdrop-filter:blur(6px);
   border:1px solid #cbc5b7;
   border-radius:5px;
   font-size:10.5px;
@@ -2578,12 +2568,9 @@ h2 {
   width:fit-content;
   max-width:100%;
   padding:7px 9px;
-  background:#fbfaf6f5;
-  backdrop-filter:blur(8px);
   border:1px solid #c8c2b3;
   border-left:3px solid var(--accent);
   border-radius:6px;
-  box-shadow:0 2px 8px #1c211e12;
 }
 .selected-object-bar > strong {
   font-family:var(--font-mono);
@@ -2626,10 +2613,7 @@ h2 {
   padding:6px 10px;
   gap:8px;
   border-radius:5px;
-  background:#fbfaf5de;
-  backdrop-filter:blur(6px);
   border:1px solid #cfc9bb;
-  box-shadow:none;
 }
 .canvas-help svg {
   width:14px;
@@ -2644,8 +2628,6 @@ h2 {
 .day-switch.compact {
   padding:2px;
   border-radius:6px;
-  background:#fbfaf5eb;
-  backdrop-filter:blur(6px);
   border:1px solid #cbc5b7;
 }
 .day-switch.compact button {
@@ -2844,13 +2826,14 @@ h2 {
   font-size:11.5px;
 }
 .plan-instrument {
+  position:relative;
   width:100%; height:100%; min-width:0; min-height:0;
   display:flex; flex-direction:column; align-items:stretch; gap:4px;
 }
 .plan-instrument > svg { flex:1 1 0; height:0; cursor:grab; }
 .plan-instrument > svg.is-panning, .plan-instrument > svg.is-panning * { cursor:grabbing; }
 .plan-nav {
-  align-self:center; display:flex; align-items:center;
+  position:absolute; bottom:0; align-self:center; display:flex; align-items:center;
   flex:none; border:1px solid var(--line); border-radius:4px; background:var(--surface);
 }
 .plan-nav button {
@@ -2992,13 +2975,9 @@ h2 {
   gap:10px;
   max-width:min(760px, 100%);
   padding:7px 10px;
-  background:#fbfaf5f2;
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
   border:1px solid #c9c3b5;
   border-left:3px solid var(--accent);
   border-radius:6px;
-  box-shadow:0 2px 8px #1c211e12;
 }
 .tour-story-copy {
   display:flex;
@@ -3051,4 +3030,133 @@ h2 {
 .tour-story-actions button:hover {
   background:#eaeef0;
   border-color:#b2beb7;
+}
+
+/* Each floating instrument owns one optical surface; its controls share that surface. */
+.toolbar-pill-group, .undo-tools, .ceiling-view-controls, .plan-layer-tools,
+.toolbar-select, .viewpoint-tools, .image-quality:not(.toolbar-select) select,
+.canvas-top-stack .selected-object-bar, .tour-story-bar, .plan-legend-bar, .stage-banner,
+.plan-nav, .canvas-help, .day-switch.compact, .walk-controls button,
+.scene-context-menu, .toast, .compare-badge {
+  background:var(--glass-bg);
+  border:1px solid var(--glass-rim);
+  -webkit-backdrop-filter:var(--glass-blur);
+  backdrop-filter:var(--glass-blur);
+  box-shadow:var(--glass-shadow);
+}
+.canvas-top-stack .selected-object-bar, .tour-story-bar, .scene-context-menu, .toast {
+  background:var(--glass-bg-elevated);
+  -webkit-backdrop-filter:var(--glass-blur-strong);
+  backdrop-filter:var(--glass-blur-strong);
+  box-shadow:var(--glass-shadow-popover);
+}
+.canvas-top-stack .selected-object-bar, .tour-story-bar { border-left:3px solid var(--accent); }
+.stage-banner { background:var(--glass-bg-warn); border-left:3px solid #b5652a; }
+.compare-badge {
+  background:var(--glass-bg-dark);
+  border-color:var(--glass-dark-rim);
+  box-shadow:0 1px 3px #16211c40;
+}
+
+.toolbar-pill-group, .undo-tools, .ceiling-view-controls, .plan-layer-tools,
+.toolbar-select, .viewpoint-tools, .plan-nav, .day-switch.compact {
+  padding-block:1px;
+  min-height:30px;
+  align-items:center;
+}
+:is(.canvas-top-stack, .day-switch.compact, .scene-context-menu, .plan-nav, .toast) button:not(.active, .active-tool),
+:is(.toolbar-select, .viewpoint-tools, .selected-object-bar, .scene-context-menu) select {
+  background:transparent;
+}
+:is(.canvas-top-stack, .plan-nav, .day-switch.compact) button,
+:is(.toolbar-select, .viewpoint-tools, .selected-object-bar) select {
+  min-height:26px;
+  height:26px;
+  padding-block:0;
+}
+:is(.canvas-top-stack, .day-switch.compact, .scene-context-menu, .plan-nav, .toast) button:hover:not(:disabled, .active, .active-tool),
+:is(.toolbar-select, .viewpoint-tools, .selected-object-bar, .scene-context-menu) select:hover:not(:disabled) {
+  background:rgba(28,35,31,.065);
+}
+.scene-context-menu .primary { color:var(--accent); }
+.viewpoint-tools .fit-view.active-tool, .toolbar-pill-group .fit-view.active-tool,
+.plan-layer-tools .fit-view.active-tool, .day-switch.compact button.active {
+  background:var(--accent);
+  color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22);
+}
+:is(.canvas-top-stack, .walk-controls, .plan-nav, .day-switch.compact, .view-switch, .surface-tabs) button {
+  transition:background-color 140ms ease, color 140ms ease, transform 110ms cubic-bezier(.2,.8,.2,1), box-shadow 140ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.canvas-top-stack, .walk-controls, .plan-nav, .day-switch.compact, .view-switch, .surface-tabs) button:active:not(:disabled) {
+    transform:scale(.975);
+  }
+}
+
+/* The split plan starts below the measured grid row, even when contextual bars wrap.
+   The 3D pane still extends behind the HUD on wide canvases. */
+.canvas-region:has(> .split-stage) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:fit-content(45%) minmax(0,1fr);
+}
+.canvas-region:has(> .split-stage) > .canvas-top-stack {
+  grid-area:1 / 1;
+  position:relative;
+  inset:auto;
+  margin:8px 10px 0;
+  min-height:0;
+  overflow:auto;
+  padding:4px;
+  scrollbar-width:thin;
+}
+.split-plan { grid-area:2 / 1; }
+.split-scene { grid-area:1 / 2 / -1; }
+@container (max-width:640px) {
+  .split-plan, .split-scene { grid-area:2 / 1; height:45%; }
+  .split-scene { height:55%; align-self:end; }
+}
+
+/* The local paper mask scrolls away to reveal the fixed edge line underneath. */
+.room-sidebar, .inspector-shell {
+  background:linear-gradient(var(--chrome) 65%, transparent) top / 100% 12px no-repeat local,
+    linear-gradient(#312c2117, transparent) top / 100% 5px no-repeat scroll, var(--chrome);
+  scrollbar-color:#837e70 var(--chrome);
+}
+
+[data-glass="off"] {
+  --glass-bg:#fbfaf6;
+  --glass-bg-elevated:#fbfaf6;
+  --glass-bg-warn:#fbfaf6;
+  --glass-bg-dark:#1f2824;
+  --glass-blur:none;
+  --glass-blur-strong:none;
+  --glass-rim:#c2bcb0;
+  --glass-dark-rim:#fbfaf6;
+  --glass-shadow:0 2px 8px -3px rgba(24,32,28,.12), 0 1px 2px rgba(24,32,28,.06);
+  --glass-shadow-popover:0 8px 20px -6px rgba(24,32,28,.18), 0 1px 3px rgba(24,32,28,.08);
+  --scrim-blur:none;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --glass-bg:#fbfaf6;
+    --glass-bg-elevated:#fbfaf6;
+    --glass-bg-warn:#fbfaf6;
+    --glass-bg-dark:#1f2824;
+    --glass-blur:none;
+    --glass-blur-strong:none;
+    --glass-rim:#c2bcb0;
+    --glass-dark-rim:#fbfaf6;
+    --glass-shadow:0 2px 8px -3px rgba(24,32,28,.12), 0 1px 2px rgba(24,32,28,.06);
+    --glass-shadow-popover:0 8px 20px -6px rgba(24,32,28,.18), 0 1px 3px rgba(24,32,28,.08);
+    --scrim-blur:none;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --glass-rim:#525951;
+    --glass-shadow:none;
+    --glass-shadow-popover:none;
+  }
 }

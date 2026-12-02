@@ -90,7 +90,7 @@ All CLI invocations run strictly without shell interpolation (`shell: false`), v
 ## Tests
 
 ```sh
-npm test          # 249 app tests
+npm test          # 253 app tests
 npm run test:server # 67 server tests
 npm run build
 ```

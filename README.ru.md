@@ -90,7 +90,7 @@ npm run agent -- --provider offline --prompt "Аудит" --json
 ## Тесты
 
 ```sh
-npm test          # 249 тестов приложения
+npm test          # 253 тестов приложения
 npm run test:server # 67 тестов сервера
 npm run build
 ```
